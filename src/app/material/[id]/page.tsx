@@ -2,7 +2,7 @@
 
 import React, { Suspense, useMemo, useState } from "react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useApp } from "@/components/providers/AppProvider";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -35,6 +35,7 @@ import {
   X,
   AlertTriangle,
   FileX2,
+  Trash2,
 } from "lucide-react";
 
 const COMMENT_TYPE_LABELS: Record<
@@ -57,10 +58,12 @@ const COMMENT_TYPE_LABELS: Record<
 
 function MaterialDetailContent() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const materialId = params?.id;
 
   const {
     isHydrated,
+    user,
     materials,
     comments,
     upvotedIds,
@@ -68,7 +71,9 @@ function MaterialDetailContent() {
     toggleUpvote,
     toggleBookmark,
     downloadMaterial,
+    deleteMaterial,
     addComment,
+    deleteComment,
     submitReport,
     showToast,
   } = useApp();
@@ -76,6 +81,8 @@ function MaterialDetailContent() {
   const [commentText, setCommentText] = useState("");
   const [commentType, setCommentType] = useState<MaterialComment["type"]>("frage");
   const [isReportOpen, setIsReportOpen] = useState(false);
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
   const [reportReason, setReportReason] = useState<ReportReason>("copyright");
   const [reportDetails, setReportDetails] = useState("");
   const [isDownloading, setIsDownloading] = useState(false);
@@ -136,6 +143,20 @@ function MaterialDetailContent() {
 
   const isUpvoted = upvotedIds.includes(material.id);
   const isBookmarked = bookmarkedIds.includes(material.id);
+  const canDeleteMaterial = Boolean(
+    user && (user.id === material.authorId || user.role === "admin")
+  );
+
+  const handleConfirmDelete = async () => {
+    setIsDeleting(true);
+    try {
+      await deleteMaterial(material.id);
+      setIsDeleteOpen(false);
+      router.push("/explore");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
   const fileMeta = FILE_TYPE_META[material.fileType];
   const fachColor =
     FACH_BADGE_COLORS[material.fach] ??
@@ -257,6 +278,73 @@ function MaterialDetailContent() {
             )}
           </div>
 
+          {/* Mobile Quick Actions Bar (so phone users don't have to scroll past preview) */}
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 lg:hidden">
+            <Button
+              type="button"
+              size="md"
+              onClick={handleDownload}
+              disabled={isDownloading}
+              className="w-full justify-center"
+            >
+              <Download className="h-4 w-4" />
+              {isDownloading
+                ? "Wird vorbereitet…"
+                : `Herunterladen (${fileMeta.shortLabel} • ${formatBytes(material.fileSizeBytes)})`}
+            </Button>
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <Button
+                type="button"
+                variant={isUpvoted ? "default" : "outline"}
+                size="sm"
+                onClick={() => toggleUpvote(material.id)}
+              >
+                <ArrowBigUp
+                  className={cn("h-4 w-4", isUpvoted && "fill-current")}
+                />
+                {formatNumberDE(material.upvotes)}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => toggleBookmark(material.id)}
+                className={cn(
+                  isBookmarked &&
+                    "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                )}
+              >
+                <Bookmark
+                  className={cn("h-4 w-4", isBookmarked && "fill-amber-400")}
+                />
+                Merken
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={handleCopyShareLink}
+              >
+                <Share2 className="h-3.5 w-3.5" />
+                Teilen
+              </Button>
+            </div>
+            {canDeleteMaterial && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsDeleteOpen(true)}
+                className="mt-2 w-full justify-center border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 dark:text-rose-400"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {user?.role === "admin" && user.id !== material.authorId
+                  ? "Als Admin löschen"
+                  : "Meine Datei löschen"}
+              </Button>
+            )}
+          </div>
+
           {/* In-Browser Preview */}
           <MaterialPreviewer material={material} />
 
@@ -353,9 +441,24 @@ function MaterialDetailContent() {
                             {badgeInfo.label}
                           </span>
                         </div>
-                        <span className="text-xs text-[var(--text-muted)]">
-                          {formatRelativeDate(comment.createdAt)}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-[var(--text-muted)]">
+                            {formatRelativeDate(comment.createdAt)}
+                          </span>
+                          {user &&
+                            (user.id === comment.authorId ||
+                              user.role === "admin") && (
+                              <button
+                                type="button"
+                                onClick={() => deleteComment(comment.id)}
+                                title="Kommentar löschen"
+                                aria-label="Kommentar löschen"
+                                className="rounded-md p-1 text-[var(--text-muted)] transition hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                        </div>
                       </div>
                       <p className="text-sm leading-relaxed text-[var(--text-secondary)]">
                         {comment.content}
@@ -446,6 +549,21 @@ function MaterialDetailContent() {
                   Melden
                 </Button>
               </div>
+
+              {canDeleteMaterial && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setIsDeleteOpen(true)}
+                  className="mt-2.5 w-full justify-center border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 dark:text-rose-400"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {user?.role === "admin" && user.id !== material.authorId
+                    ? "Als Admin löschen"
+                    : "Meine Datei löschen"}
+                </Button>
+              )}
             </div>
 
             {/* Metadata Card */}
@@ -613,6 +731,61 @@ function MaterialDetailContent() {
                 </Button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal */}
+      {isDeleteOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-modal-title"
+            className="relative w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-6 shadow-2xl"
+          >
+            <div className="mb-4 flex items-center gap-2.5">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-rose-500/15 text-rose-400">
+                <Trash2 className="h-5 w-5" />
+              </div>
+              <div>
+                <h3
+                  id="delete-modal-title"
+                  className="text-base font-bold text-[var(--text-primary)]"
+                >
+                  Datei endgültig löschen?
+                </h3>
+                <p className="text-xs text-[var(--text-muted)]">
+                  Diese Aktion kann nicht rückgängig gemacht werden.
+                </p>
+              </div>
+            </div>
+
+            <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs text-[var(--text-secondary)]">
+              <strong className="text-[var(--text-primary)]">{material.title}</strong>{" "}
+              ({material.fileName}) wird dauerhaft aus der Datenbank und dem Dateispeicher entfernt.
+            </p>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setIsDeleteOpen(false)}
+              >
+                Abbrechen
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {isDeleting ? "Wird gelöscht…" : "Ja, endgültig löschen"}
+              </Button>
+            </div>
           </div>
         </div>
       )}

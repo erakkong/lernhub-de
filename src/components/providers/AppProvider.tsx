@@ -14,13 +14,18 @@ import { deleteUploadedBlob, getUploadedBlob, saveUploadedBlob } from "@/lib/ind
 import { generateMaterialDownloadBlob } from "@/lib/file-generators";
 import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
 import {
+  checkSignupAvailabilityInSupabase,
+  checkUsernameAvailableInSupabase,
   computeInitials,
   createCommentInSupabase,
   createReportInSupabase,
+  deleteCommentFromSupabase,
   deleteMaterialFromSupabase,
+  deleteReportInSupabase,
   fetchSupabaseInitialData,
   fetchUserAccountBundle,
   incrementDownloadInSupabase,
+  resolveReportInSupabase,
   toggleBookmarkInSupabase,
   toggleUpvoteInSupabase,
   updateProfileInSupabase,
@@ -65,7 +70,34 @@ const STORAGE_KEYS = {
   bookmarks: "lernhub_bookmarks_v2",
   reports: "lernhub_reports_v2",
   user: "lernhub_user_v2",
+  localAccounts: "lernhub_local_accounts_v1",
 };
+
+interface LocalAccountRecord {
+  email: string;
+  name: string;
+  password: string;
+  profile: UserProfile;
+}
+
+function loadLocalAccounts(): LocalAccountRecord[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.localAccounts);
+    const parsed = raw ? (JSON.parse(raw) as LocalAccountRecord[]) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalAccounts(accounts: LocalAccountRecord[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.localAccounts, JSON.stringify(accounts));
+  } catch {
+    // ignore
+  }
+}
 
 export interface ToastMessage {
   id: string;
@@ -330,7 +362,7 @@ interface AppContextValue {
     updates: Partial<
       Pick<UserProfile, "name" | "bundesland" | "schulform" | "klassenstufe" | "bio">
     >
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   toggleUpvote: (materialId: string) => Promise<void>;
   toggleBookmark: (materialId: string) => Promise<void>;
   downloadMaterial: (material: StudyMaterial) => Promise<void>;
@@ -341,11 +373,14 @@ interface AppContextValue {
     content: string;
     type: MaterialComment["type"];
   }) => Promise<void>;
+  deleteComment: (commentId: string) => Promise<void>;
   submitReport: (payload: {
     materialId: string;
     reason: ReportReason;
     details: string;
   }) => Promise<void>;
+  resolveReport: (reportId: string) => Promise<void>;
+  deleteReport: (reportId: string) => Promise<void>;
   showToast: (toast: Omit<ToastMessage, "id">) => void;
 }
 
@@ -392,6 +427,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           user: data.user,
           upvotedIds: data.upvotedIds,
           bookmarkedIds: data.bookmarkedIds,
+          reports: data.reports,
         }));
       })
       .catch((err) => {
@@ -411,6 +447,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           user: null,
           upvotedIds: [],
           bookmarkedIds: [],
+          reports: [],
         }));
         return;
       }
@@ -423,6 +460,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           user: bundle.user,
           upvotedIds: bundle.upvotedIds,
           bookmarkedIds: bundle.bookmarkedIds,
+          reports: bundle.reports,
         }));
       } catch (err) {
         console.warn("Profil konnte nicht aktualisiert werden:", err);
@@ -526,8 +564,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               .replace(/[._-]/g, " ")
               .replace(/\b\w/g, (c) => c.toUpperCase());
 
-          const { data, error } = await supabase.auth.signUp({
+          const { emailTaken, nameTaken } = await checkSignupAvailabilityInSupabase(
             email,
+            cleanName
+          );
+          if (emailTaken) {
+            return { error: "Diese E-Mail-Adresse wurde schon verwendet." };
+          }
+          if (nameTaken) {
+            return { error: "Dieser Name / Benutzername ist bereits vergeben." };
+          }
+
+          const { data, error } = await supabase.auth.signUp({
+            email: email.trim(),
             password,
             options: {
               emailRedirectTo:
@@ -544,7 +593,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           });
 
           if (error) {
+            const msg = error.message.toLowerCase();
+            if (msg.includes("already registered") || msg.includes("already exists")) {
+              return { error: "Diese E-Mail-Adresse wurde schon verwendet." };
+            }
+            if (msg.includes("unique") || msg.includes("profiles_unique_name_lower")) {
+              return { error: "Dieser Name / Benutzername ist bereits vergeben." };
+            }
             return { error: translateSupabaseAuthError(error.message) };
+          }
+
+          // Supabase returns empty identities when email already exists and confirm-email is enabled
+          if (data.user?.identities && data.user.identities.length === 0) {
+            return { error: "Diese E-Mail-Adresse wurde schon verwendet." };
           }
 
           if (data.user && !data.session) {
@@ -563,6 +624,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               user: bundle.user,
               upvotedIds: bundle.upvotedIds,
               bookmarkedIds: bundle.bookmarkedIds,
+              reports: bundle.reports,
             }));
           }
 
@@ -575,7 +637,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           return {};
         } else {
           const { data, error } = await supabase.auth.signInWithPassword({
-            email,
+            email: email.trim(),
             password,
           });
 
@@ -590,6 +652,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               user: bundle.user,
               upvotedIds: bundle.upvotedIds,
               bookmarkedIds: bundle.bookmarkedIds,
+              reports: bundle.reports,
             }));
             setIsAuthModalOpen(false);
             showToast({
@@ -603,36 +666,86 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
 
       // Local fallback mode when Supabase env vars are not configured
-      const displayName =
-        name?.trim() ||
-        email
-          .split("@")[0]
-          .replace(/[._-]/g, " ")
-          .replace(/\b\w/g, (c) => c.toUpperCase());
+      const cleanEmail = email.trim().toLowerCase();
+      const accounts = loadLocalAccounts();
+      const adminEmailEnv = process.env.NEXT_PUBLIC_ADMIN_EMAIL?.trim().toLowerCase();
 
-      const nextUser: UserProfile = {
-        id: `user-${email.toLowerCase().replace(/[^a-z0-9]/g, "-")}`,
-        name: displayName,
-        email,
-        initials: computeInitials(displayName),
-        bundesland,
-        schulform,
-        klassenstufe,
-        authProvider: "email",
-        joinedAt: new Date().toISOString(),
-        bio: isRegister
-          ? "Mitglied bei LernHub DE"
-          : "Angemeldet bei LernHub DE",
-      };
+      if (isRegister) {
+        if (accounts.some((a) => a.email.toLowerCase() === cleanEmail)) {
+          return { error: "Diese E-Mail-Adresse wurde schon verwendet." };
+        }
 
-      updateStore((prev) => ({ ...prev, user: nextUser }));
-      setIsAuthModalOpen(false);
-      showToast({
-        title: isRegister ? "Konto erstellt & angemeldet" : "Willkommen zurück!",
-        description: `Angemeldet als ${nextUser.name}.`,
-        variant: "success",
-      });
-      return {};
+        const displayName =
+          name?.trim() ||
+          email
+            .split("@")[0]
+            .replace(/[._-]/g, " ")
+            .replace(/\b\w/g, (c) => c.toUpperCase());
+
+        if (
+          accounts.some(
+            (a) => a.name.trim().toLowerCase() === displayName.toLowerCase()
+          )
+        ) {
+          return { error: "Dieser Name / Benutzername ist bereits vergeben." };
+        }
+
+        const nextUser: UserProfile = {
+          id: `user-${cleanEmail.replace(/[^a-z0-9]/g, "-")}`,
+          name: displayName,
+          email: email.trim(),
+          initials: computeInitials(displayName),
+          role: adminEmailEnv && cleanEmail === adminEmailEnv ? "admin" : "student",
+          bundesland,
+          schulform,
+          klassenstufe,
+          authProvider: "email",
+          joinedAt: new Date().toISOString(),
+          bio: "Mitglied bei LernHub DE",
+        };
+
+        saveLocalAccounts([
+          ...accounts,
+          { email: cleanEmail, name: displayName, password, profile: nextUser },
+        ]);
+
+        updateStore((prev) => ({ ...prev, user: nextUser }));
+        setIsAuthModalOpen(false);
+        showToast({
+          title: "Konto erstellt & angemeldet",
+          description: `Angemeldet als ${nextUser.name}.`,
+          variant: "success",
+        });
+        return {};
+      } else {
+        const matched = accounts.find((a) => a.email.toLowerCase() === cleanEmail);
+        if (!matched) {
+          return {
+            error:
+              "Kein Konto mit dieser E-Mail-Adresse gefunden. Bitte registriere dich zuerst.",
+          };
+        }
+        if (matched.password !== password) {
+          return { error: "E-Mail oder Passwort ist falsch." };
+        }
+
+        const loggedUser: UserProfile = {
+          ...matched.profile,
+          role:
+            adminEmailEnv && cleanEmail === adminEmailEnv
+              ? "admin"
+              : matched.profile.role ?? "student",
+        };
+
+        updateStore((prev) => ({ ...prev, user: loggedUser }));
+        setIsAuthModalOpen(false);
+        showToast({
+          title: "Willkommen zurück!",
+          description: `Angemeldet als ${loggedUser.name}.`,
+          variant: "success",
+        });
+        return {};
+      }
     },
     [showToast]
   );
@@ -647,6 +760,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       user: null,
       upvotedIds: isSupabaseConfigured ? [] : prev.upvotedIds,
       bookmarkedIds: isSupabaseConfigured ? [] : prev.bookmarkedIds,
+      reports: isSupabaseConfigured ? [] : prev.reports,
     }));
     showToast({
       title: "Abgemeldet",
@@ -660,14 +774,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       updates: Partial<
         Pick<UserProfile, "name" | "bundesland" | "schulform" | "klassenstufe" | "bio">
       >
-    ) => {
+    ): Promise<boolean> => {
       const current = getClientSnapshot().user;
-      if (!current) return;
+      if (!current) return false;
 
       const nextName = updates.name?.trim() || current.name;
       const nextInitials = computeInitials(nextName);
 
       if (isSupabaseConfigured) {
+        if (nextName.toLowerCase() !== current.name.trim().toLowerCase()) {
+          const available = await checkUsernameAvailableInSupabase(nextName, current.id);
+          if (!available) {
+            showToast({
+              title: "Name bereits vergeben",
+              description: "Dieser Name / Benutzername ist bereits vergeben.",
+              variant: "error",
+            });
+            return false;
+          }
+        }
+
         try {
           await updateProfileInSupabase(current.id, {
             ...updates,
@@ -680,8 +806,37 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
             variant: "error",
           });
-          return;
+          return false;
         }
+      } else {
+        const accounts = loadLocalAccounts();
+        const duplicate = accounts.some(
+          (a) =>
+            a.email.toLowerCase() !== current.email.toLowerCase() &&
+            a.name.trim().toLowerCase() === nextName.toLowerCase()
+        );
+        if (duplicate) {
+          showToast({
+            title: "Name bereits vergeben",
+            description: "Dieser Name / Benutzername ist bereits vergeben.",
+            variant: "error",
+          });
+          return false;
+        }
+
+        const updatedProfile: UserProfile = {
+          ...current,
+          ...updates,
+          name: nextName,
+          initials: nextInitials,
+        };
+        saveLocalAccounts(
+          accounts.map((a) =>
+            a.email.toLowerCase() === current.email.toLowerCase()
+              ? { ...a, name: nextName, profile: updatedProfile }
+              : a
+          )
+        );
       }
 
       updateStore((prev) => {
@@ -702,6 +857,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         description: "Deine Änderungen wurden gespeichert.",
         variant: "success",
       });
+      return true;
     },
     [showToast]
   );
@@ -949,22 +1105,136 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteMaterial = useCallback(
     async (materialId: string) => {
-      const target = getClientSnapshot().materials.find((m) => m.id === materialId);
-      if (isSupabaseConfigured && target) {
-        await deleteMaterialFromSupabase(target);
-      } else {
-        await deleteUploadedBlob(materialId);
+      const snapshot = getClientSnapshot();
+      const target = snapshot.materials.find((m) => m.id === materialId);
+      const currentUser = snapshot.user;
+
+      if (
+        target &&
+        currentUser &&
+        target.authorId !== currentUser.id &&
+        currentUser.role !== "admin"
+      ) {
+        showToast({
+          title: "Keine Berechtigung",
+          description: "Du kannst nur deine eigenen Dateien löschen.",
+          variant: "error",
+        });
+        return;
+      }
+
+      try {
+        if (isSupabaseConfigured && target) {
+          await deleteMaterialFromSupabase(target);
+        } else {
+          await deleteUploadedBlob(materialId);
+        }
+      } catch (err) {
+        showToast({
+          title: "Löschen fehlgeschlagen",
+          description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+          variant: "error",
+        });
+        return;
       }
 
       updateStore((prev) => ({
         ...prev,
         materials: prev.materials.filter((m) => m.id !== materialId),
         bookmarkedIds: prev.bookmarkedIds.filter((id) => id !== materialId),
+        comments: prev.comments.filter((c) => c.materialId !== materialId),
+        reports: prev.reports.filter((r) => r.materialId !== materialId),
       }));
 
       showToast({
         title: "Lernzettel gelöscht",
-        description: "Das Material wurde aus deinem Profil entfernt.",
+        description: "Die Datei und alle zugehörigen Daten wurden entfernt.",
+        variant: "info",
+      });
+    },
+    [showToast]
+  );
+
+  const deleteComment = useCallback(
+    async (commentId: string) => {
+      try {
+        if (isSupabaseConfigured) {
+          await deleteCommentFromSupabase(commentId);
+        }
+      } catch (err) {
+        showToast({
+          title: "Kommentar konnte nicht gelöscht werden",
+          description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+          variant: "error",
+        });
+        return;
+      }
+
+      updateStore((prev) => ({
+        ...prev,
+        comments: prev.comments.filter((c) => c.id !== commentId),
+      }));
+
+      showToast({
+        title: "Kommentar gelöscht",
+        variant: "info",
+      });
+    },
+    [showToast]
+  );
+
+  const resolveReport = useCallback(
+    async (reportId: string) => {
+      try {
+        if (isSupabaseConfigured) {
+          await resolveReportInSupabase(reportId);
+        }
+      } catch (err) {
+        showToast({
+          title: "Aktion fehlgeschlagen",
+          description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+          variant: "error",
+        });
+        return;
+      }
+
+      updateStore((prev) => ({
+        ...prev,
+        reports: prev.reports.map((r) =>
+          r.id === reportId ? { ...r, status: "resolved" } : r
+        ),
+      }));
+
+      showToast({
+        title: "Meldung als erledigt markiert",
+        variant: "success",
+      });
+    },
+    [showToast]
+  );
+
+  const deleteReport = useCallback(
+    async (reportId: string) => {
+      try {
+        if (isSupabaseConfigured) {
+          await deleteReportInSupabase(reportId);
+        }
+      } catch (err) {
+        showToast({
+          title: "Löschen fehlgeschlagen",
+          description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+          variant: "error",
+        });
+        return;
+      }
+
+      updateStore((prev) => ({
+        ...prev,
+        reports: prev.reports.filter((r) => r.id !== reportId),
+      }));
+
+      showToast({
+        title: "Meldung entfernt",
         variant: "info",
       });
     },
@@ -1087,6 +1357,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         details: details.trim(),
         createdAt: new Date().toISOString(),
         reporterId: activeUser?.id,
+        status: "open",
       };
 
       updateStore((prev) => ({
@@ -1149,7 +1420,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     addMaterial,
     deleteMaterial,
     addComment,
+    deleteComment,
     submitReport,
+    resolveReport,
+    deleteReport,
     showToast,
   };
 

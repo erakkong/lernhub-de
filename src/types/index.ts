@@ -135,6 +135,7 @@ export interface MaterialReport {
   details: string;
   createdAt: string;
   reporterId?: string;
+  status?: "open" | "resolved";
 }
 
 export interface UserProfile {
@@ -142,6 +143,7 @@ export interface UserProfile {
   name: string;
   email: string;
   initials: string;
+  role: "student" | "admin";
   bundesland: Bundesland;
   schulform: Schulform;
   klassenstufe: Klassenstufe;

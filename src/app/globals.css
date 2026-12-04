@@ -106,6 +106,7 @@ body {
   color: var(--text-secondary);
   line-height: 1.7;
   font-size: 0.96rem;
+  overflow-wrap: anywhere;
 }
 
 .lernhub-prose h1 {

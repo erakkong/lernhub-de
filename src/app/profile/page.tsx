@@ -26,6 +26,7 @@ import {
   Lock,
   CheckCircle2,
   MapPin,
+  Shield,
 } from "lucide-react";
 
 function BadgeIcon({ iconName, className }: { iconName: string; className?: string }) {
@@ -66,6 +67,7 @@ export default function ProfilePage() {
   const [editSchulform, setEditSchulform] = useState<Schulform>("Gymnasium");
   const [editKlasse, setEditKlasse] = useState<Klassenstufe>("Abitur");
   const [editBio, setEditBio] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   const userUploads = useMemo(
     () => (user ? materials.filter((m) => m.authorId === user.id) : []),
@@ -87,16 +89,18 @@ export default function ProfilePage() {
     setEditing(true);
   };
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    updateProfile({
+    const ok = await updateProfile({
       name: editName,
       bundesland: editBundesland,
       schulform: editSchulform,
       klassenstufe: editKlasse,
       bio: editBio,
     });
-    setEditing(false);
+    if (ok) {
+      setEditing(false);
+    }
   };
 
   if (!isHydrated) {
@@ -154,6 +158,15 @@ export default function ProfilePage() {
                   <Sparkles className="h-3 w-3" />
                   Level {gamification.level} • {gamification.levelTitle}
                 </span>
+                {user.role === "admin" && (
+                  <Link
+                    href="/admin"
+                    className="inline-flex items-center gap-1 rounded-full border border-rose-500/35 bg-rose-500/15 px-2.5 py-0.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-500/25 dark:text-rose-300"
+                  >
+                    <Shield className="h-3 w-3" />
+                    Admin-Account
+                  </Link>
+                )}
               </div>
 
               <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
@@ -177,6 +190,14 @@ export default function ProfilePage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {user.role === "admin" && (
+              <Link href="/admin">
+                <Button type="button" variant="outline" size="sm" className="border-rose-500/35 text-rose-500 dark:text-rose-400">
+                  <Shield className="h-3.5 w-3.5" />
+                  Admin-Panel
+                </Button>
+              </Link>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -416,15 +437,43 @@ export default function ProfilePage() {
               {userUploads.map((mat) => (
                 <div key={mat.id} className="flex flex-col gap-2">
                   <MaterialCard material={mat} />
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => deleteMaterial(mat.id)}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--text-muted)] transition hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      Upload entfernen
-                    </button>
+                  <div className="flex items-center justify-end gap-2">
+                    {confirmDeleteId === mat.id ? (
+                      <>
+                        <span className="text-xs text-[var(--text-muted)]">
+                          Wirklich löschen?
+                        </span>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setConfirmDeleteId(null)}
+                        >
+                          Abbrechen
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          onClick={async () => {
+                            await deleteMaterial(mat.id);
+                            setConfirmDeleteId(null);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Ja, löschen
+                        </Button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(mat.id)}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[var(--text-muted)] transition hover:bg-rose-500/10 hover:text-rose-400 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Datei löschen
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}

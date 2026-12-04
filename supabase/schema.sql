@@ -1,4 +1,4 @@
--- LernHub DE – Vollständiges, idempotentes Supabase PostgreSQL Schema
+-- LernHub DE – Vollständiges, idempotentes Supabase PostgreSQL Schema (inkl. Admin-Rolle & Löschrechten)
 -- Diesen gesamten Block im Supabase SQL Editor einfügen und auf "Run" klicken.
 
 create extension if not exists "uuid-ossp";
@@ -8,12 +8,21 @@ create table if not exists public.profiles (
   name text not null,
   email text not null,
   initials text not null,
+  role text not null default 'student' check (role in ('student', 'admin')),
   bundesland text not null default 'Bundesweit',
   schulform text not null default 'Gymnasium',
   klassenstufe text not null default '12. Klasse (J1 / Q1)',
   bio text,
   created_at timestamptz not null default now()
 );
+
+alter table public.profiles add column if not exists role text not null default 'student';
+
+create unique index if not exists profiles_unique_email_lower
+  on public.profiles (lower(email));
+
+create unique index if not exists profiles_unique_name_lower
+  on public.profiles (lower(trim(name)));
 
 create table if not exists public.materials (
   id uuid default uuid_generate_v4() primary key,
@@ -79,8 +88,44 @@ create table if not exists public.material_reports (
   reporter_id uuid references public.profiles(id) on delete set null,
   reason text not null,
   details text,
+  status text not null default 'open' check (status in ('open', 'resolved')),
   created_at timestamptz not null default now()
 );
+
+alter table public.material_reports add column if not exists status text not null default 'open';
+
+-- Hilfsfunktion: prüft ob aktueller Nutzer Admin ist
+create or replace function public.is_admin()
+returns boolean
+language sql
+stable
+security definer set search_path = public
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = auth.uid() and role = 'admin'
+  );
+$$;
+
+-- Schutz vor Selbst-Hochstufung auf Admin im Browser
+create or replace function public.prevent_profile_role_change()
+returns trigger
+language plpgsql
+as $$
+begin
+  if new.role is distinct from old.role then
+    if auth.uid() is not null and not public.is_admin() then
+      raise exception 'Rolle darf nur durch einen Administrator oder im SQL-Editor geändert werden.';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists check_profile_role_change on public.profiles;
+create trigger check_profile_role_change
+  before update on public.profiles
+  for each row execute procedure public.prevent_profile_role_change();
 
 -- Row Level Security (RLS) aktivieren
 alter table public.profiles enable row level security;
@@ -97,13 +142,13 @@ create policy "Öffentliches Lesen von Profilen"
 
 drop policy if exists "Eigenes Profil anlegen" on public.profiles;
 create policy "Eigenes Profil anlegen"
-  on public.profiles for insert with check (auth.uid() = id);
+  on public.profiles for insert with check (auth.uid() = id and role = 'student');
 
 drop policy if exists "Eigenes Profil bearbeiten" on public.profiles;
 create policy "Eigenes Profil bearbeiten"
-  on public.profiles for update using (auth.uid() = id);
+  on public.profiles for update using (auth.uid() = id or public.is_admin());
 
--- Policies: Materials
+-- Policies: Materials (eigene Materialien oder Admin dürfen löschen)
 drop policy if exists "Öffentliches Lesen von Lernzetteln" on public.materials;
 create policy "Öffentliches Lesen von Lernzetteln"
   on public.materials for select using (true);
@@ -114,13 +159,13 @@ create policy "Eingeloggte Nutzer können Lernzettel hochladen"
 
 drop policy if exists "Autoren können eigene Lernzettel aktualisieren" on public.materials;
 create policy "Autoren können eigene Lernzettel aktualisieren"
-  on public.materials for update using (auth.uid() = author_id);
+  on public.materials for update using (auth.uid() = author_id or public.is_admin());
 
 drop policy if exists "Autoren können eigene Lernzettel löschen" on public.materials;
 create policy "Autoren können eigene Lernzettel löschen"
-  on public.materials for delete using (auth.uid() = author_id);
+  on public.materials for delete using (auth.uid() = author_id or public.is_admin());
 
--- Policies: Comments
+-- Policies: Comments (eigene Kommentare oder Admin dürfen löschen)
 drop policy if exists "Öffentliches Lesen von Kommentaren" on public.material_comments;
 create policy "Öffentliches Lesen von Kommentaren"
   on public.material_comments for select using (true);
@@ -128,6 +173,10 @@ create policy "Öffentliches Lesen von Kommentaren"
 drop policy if exists "Eingeloggte Nutzer können kommentieren" on public.material_comments;
 create policy "Eingeloggte Nutzer können kommentieren"
   on public.material_comments for insert with check (auth.uid() = author_id);
+
+drop policy if exists "Autoren oder Admins können Kommentare löschen" on public.material_comments;
+create policy "Autoren oder Admins können Kommentare löschen"
+  on public.material_comments for delete using (auth.uid() = author_id or public.is_admin());
 
 -- Policies: Upvotes
 drop policy if exists "Öffentliches Lesen von Upvotes" on public.material_upvotes;
@@ -155,10 +204,22 @@ drop policy if exists "Aus eigener Merkliste entfernen" on public.material_bookm
 create policy "Aus eigener Merkliste entfernen"
   on public.material_bookmarks for delete using (auth.uid() = user_id);
 
--- Policies: Reports
+-- Policies: Reports (nur Admins dürfen Meldungen einsehen & verwalten)
 drop policy if exists "Meldungen einreichen" on public.material_reports;
 create policy "Meldungen einreichen"
   on public.material_reports for insert with check (true);
+
+drop policy if exists "Admins können Meldungen lesen" on public.material_reports;
+create policy "Admins können Meldungen lesen"
+  on public.material_reports for select using (public.is_admin());
+
+drop policy if exists "Admins können Meldungen aktualisieren" on public.material_reports;
+create policy "Admins können Meldungen aktualisieren"
+  on public.material_reports for update using (public.is_admin());
+
+drop policy if exists "Admins können Meldungen löschen" on public.material_reports;
+create policy "Admins können Meldungen löschen"
+  on public.material_reports for delete using (public.is_admin());
 
 -- RPC: Download-Zähler sicher erhöhen
 create or replace function public.increment_material_downloads(mat_id uuid)
@@ -233,12 +294,13 @@ begin
     split_part(new.email, '@', 1)
   );
   user_initials := upper(left(display_name, 2));
-  insert into public.profiles (id, name, email, initials, bundesland, schulform, klassenstufe)
+  insert into public.profiles (id, name, email, initials, role, bundesland, schulform, klassenstufe)
   values (
     new.id,
     display_name,
     new.email,
     user_initials,
+    'student',
     coalesce(new.raw_user_meta_data ->> 'bundesland', 'Bundesweit'),
     coalesce(new.raw_user_meta_data ->> 'schulform', 'Gymnasium'),
     coalesce(new.raw_user_meta_data ->> 'klassenstufe', '12. Klasse (J1 / Q1)')
@@ -271,5 +333,45 @@ create policy "Eingeloggte Nutzer dürfen Dateien hochladen"
 drop policy if exists "Eigene Dateien im Storage löschen" on storage.objects;
 create policy "Eigene Dateien im Storage löschen"
   on storage.objects for delete using (
-    bucket_id = 'lernmaterialien' and auth.uid() = owner
+    bucket_id = 'lernmaterialien' and (auth.uid() = owner or public.is_admin())
   );
+
+-- Hilfsfunktion: prüft vor Registrierung ob E-Mail oder Benutzername schon vergeben sind
+create or replace function public.check_signup_availability(check_email text, check_name text)
+returns table(email_taken boolean, name_taken boolean)
+language sql
+stable
+security definer set search_path = public, auth
+as $$
+  select
+    (
+      exists (select 1 from auth.users u where lower(u.email) = lower(trim(check_email)))
+      or exists (select 1 from public.profiles p where lower(p.email) = lower(trim(check_email)))
+    ) as email_taken,
+    exists (
+      select 1 from public.profiles p where lower(trim(p.name)) = lower(trim(check_name))
+    ) as name_taken;
+$$;
+
+grant execute on function public.check_signup_availability(text, text) to anon, authenticated;
+
+-- Hilfsfunktion: prüft beim Profil-Umbenennen ob der Benutzername frei ist
+create or replace function public.check_username_available(check_name text, exclude_user_id uuid)
+returns boolean
+language sql
+stable
+security definer set search_path = public
+as $$
+  select not exists (
+    select 1 from public.profiles p
+    where lower(trim(p.name)) = lower(trim(check_name))
+      and p.id <> exclude_user_id
+  );
+$$;
+
+grant execute on function public.check_username_available(text, uuid) to authenticated;
+
+-- ADMIN EINRICHTEN:
+-- Nachdem du dich auf der Website registriert hast, führe einmalig diese Zeile
+-- mit deiner eigenen E-Mail-Adresse im SQL Editor aus:
+-- update public.profiles set role = 'admin' where email = 'deine-email@beispiel.de';

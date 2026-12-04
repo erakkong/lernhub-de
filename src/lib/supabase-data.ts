@@ -8,6 +8,7 @@ import {
   Kursniveau,
   MaterialComment,
   MaterialFileType,
+  MaterialReport,
   ReportReason,
   Schulform,
   StudyMaterial,
@@ -59,10 +60,21 @@ interface ProfileRow {
   name: string;
   email: string;
   initials: string;
+  role?: "student" | "admin";
   bundesland: string;
   schulform: string;
   klassenstufe: string;
   bio: string | null;
+  created_at: string;
+}
+
+interface ReportRow {
+  id: string;
+  material_id: string;
+  reporter_id: string | null;
+  reason: ReportReason;
+  details: string | null;
+  status?: "open" | "resolved";
   created_at: string;
 }
 
@@ -75,11 +87,15 @@ export function computeInitials(name: string): string {
 
 function mapMaterialRow(row: MaterialRow): StudyMaterial {
   const supabase = getSupabaseClient();
-  const storageUrl =
-    supabase && row.storage_path
-      ? supabase.storage.from(STORAGE_BUCKET).getPublicUrl(row.storage_path).data
-          .publicUrl
-      : undefined;
+  let storageUrl: string | undefined;
+  if (row.storage_path?.startsWith("gdrive:")) {
+    const fileId = row.storage_path.slice("gdrive:".length);
+    storageUrl = `/api/storage/file/${fileId}`;
+  } else if (supabase && row.storage_path) {
+    storageUrl = supabase.storage
+      .from(STORAGE_BUCKET)
+      .getPublicUrl(row.storage_path).data.publicUrl;
+  }
 
   return {
     id: row.id,
@@ -128,6 +144,7 @@ function mapProfileRow(row: ProfileRow): UserProfile {
     name: row.name,
     email: row.email,
     initials: row.initials || computeInitials(row.name),
+    role: row.role === "admin" ? "admin" : "student",
     bundesland: (row.bundesland as Bundesland) || "Bundesweit",
     schulform: (row.schulform as Schulform) || "Gymnasium",
     klassenstufe: (row.klassenstufe as Klassenstufe) || "12. Klasse (J1 / Q1)",
@@ -137,12 +154,35 @@ function mapProfileRow(row: ProfileRow): UserProfile {
   };
 }
 
+export async function fetchAdminReportsFromSupabase(): Promise<MaterialReport[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from("material_reports")
+    .select("*")
+    .order("created_at", { ascending: false });
+
+  if (error || !data) return [];
+
+  return (data as ReportRow[]).map((row) => ({
+    id: row.id,
+    materialId: row.material_id,
+    reason: row.reason,
+    details: row.details ?? "",
+    createdAt: row.created_at,
+    reporterId: row.reporter_id ?? undefined,
+    status: row.status === "resolved" ? "resolved" : "open",
+  }));
+}
+
 export async function fetchSupabaseInitialData(): Promise<{
   materials: StudyMaterial[];
   comments: MaterialComment[];
   user: UserProfile | null;
   upvotedIds: string[];
   bookmarkedIds: string[];
+  reports: MaterialReport[];
 }> {
   const supabase = getSupabaseClient();
   if (!supabase) {
@@ -152,6 +192,7 @@ export async function fetchSupabaseInitialData(): Promise<{
       user: null,
       upvotedIds: [],
       bookmarkedIds: [],
+      reports: [],
     };
   }
 
@@ -172,17 +213,27 @@ export async function fetchSupabaseInitialData(): Promise<{
 
   const authUser = sessionRes.data.session?.user ?? null;
   if (!authUser) {
-    return { materials, comments, user: null, upvotedIds: [], bookmarkedIds: [] };
+    return {
+      materials,
+      comments,
+      user: null,
+      upvotedIds: [],
+      bookmarkedIds: [],
+      reports: [],
+    };
   }
 
-  const { user, upvotedIds, bookmarkedIds } = await fetchUserAccountBundle(authUser);
-  return { materials, comments, user, upvotedIds, bookmarkedIds };
+  const { user, upvotedIds, bookmarkedIds, reports } = await fetchUserAccountBundle(
+    authUser
+  );
+  return { materials, comments, user, upvotedIds, bookmarkedIds, reports };
 }
 
 export async function fetchUserAccountBundle(authUser: SupabaseAuthUser): Promise<{
   user: UserProfile;
   upvotedIds: string[];
   bookmarkedIds: string[];
+  reports: MaterialReport[];
 }> {
   const supabase = getSupabaseClient()!;
 
@@ -210,6 +261,7 @@ export async function fetchUserAccountBundle(authUser: SupabaseAuthUser): Promis
       name: fallbackName,
       email: authUser.email ?? "",
       initials: computeInitials(fallbackName),
+      role: "student" as const,
       bundesland: meta.bundesland ?? "Bundesweit",
       schulform: meta.schulform ?? "Gymnasium",
       klassenstufe: meta.klassenstufe ?? "12. Klasse (J1 / Q1)",
@@ -221,6 +273,7 @@ export async function fetchUserAccountBundle(authUser: SupabaseAuthUser): Promis
       name: fallbackProfile.name,
       email: fallbackProfile.email,
       initials: fallbackProfile.initials,
+      role: "student",
       bundesland: fallbackProfile.bundesland as Bundesland,
       schulform: fallbackProfile.schulform as Schulform,
       klassenstufe: fallbackProfile.klassenstufe as Klassenstufe,
@@ -236,7 +289,10 @@ export async function fetchUserAccountBundle(authUser: SupabaseAuthUser): Promis
     (bookmarksRes.data as { material_id: string }[] | null)?.map((r) => r.material_id) ??
     [];
 
-  return { user, upvotedIds, bookmarkedIds };
+  const reports =
+    user.role === "admin" ? await fetchAdminReportsFromSupabase() : [];
+
+  return { user, upvotedIds, bookmarkedIds, reports };
 }
 
 export async function uploadMaterialToSupabase(payload: {
@@ -260,19 +316,67 @@ export async function uploadMaterialToSupabase(payload: {
 
   const { material, file, textPreview, user } = payload;
   const safeName = sanitizeFilename(material.fileName);
-  const storagePath = `${user.id}/${Date.now()}-${safeName}`;
+  let storagePath = `${user.id}/${Date.now()}-${safeName}`;
+  let usedGoogleDrive = false;
 
   if (file) {
-    const { error: uploadError } = await supabase.storage
-      .from(STORAGE_BUCKET)
-      .upload(storagePath, file, {
-        cacheControl: "3600",
-        upsert: false,
-        contentType: file.type || undefined,
+    let storageProvider: "google_drive" | "supabase_storage" = "supabase_storage";
+    try {
+      const statusRes = await fetch("/api/storage/status", { cache: "no-store" });
+      if (statusRes.ok) {
+        const statusJson = (await statusRes.json()) as { provider?: string };
+        if (statusJson.provider === "google_drive") {
+          storageProvider = "google_drive";
+        }
+      }
+    } catch {
+      storageProvider = "supabase_storage";
+    }
+
+    if (storageProvider === "google_drive") {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error("Bitte melde dich erneut an, um Dateien hochzuladen.");
+      }
+
+      const formData = new FormData();
+      formData.append("file", file);
+
+      const uploadRes = await fetch("/api/storage/upload", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: formData,
       });
 
-    if (uploadError) {
-      throw new Error(`Datei-Upload fehlgeschlagen: ${uploadError.message}`);
+      const uploadJson = (await uploadRes.json()) as {
+        storagePath?: string;
+        error?: string;
+      };
+
+      if (!uploadRes.ok || !uploadJson.storagePath) {
+        throw new Error(
+          uploadJson.error ?? "Google Drive Upload fehlgeschlagen."
+        );
+      }
+
+      storagePath = uploadJson.storagePath;
+      usedGoogleDrive = true;
+    } else {
+      const { error: uploadError } = await supabase.storage
+        .from(STORAGE_BUCKET)
+        .upload(storagePath, file, {
+          cacheControl: "3600",
+          upsert: false,
+          contentType: file.type || undefined,
+        });
+
+      if (uploadError) {
+        throw new Error(`Datei-Upload fehlgeschlagen: ${uploadError.message}`);
+      }
     }
   }
 
@@ -311,7 +415,20 @@ export async function uploadMaterialToSupabase(payload: {
 
   if (error || !data) {
     if (file) {
-      await supabase.storage.from(STORAGE_BUCKET).remove([storagePath]);
+      if (usedGoogleDrive && storagePath.startsWith("gdrive:")) {
+        const fileId = storagePath.slice("gdrive:".length);
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          await fetch(`/api/storage/file/${encodeURIComponent(fileId)}`, {
+            method: "DELETE",
+            headers: { Authorization: `Bearer ${session.access_token}` },
+          }).catch(() => {});
+        }
+      } else {
+        await supabase.storage.from(STORAGE_BUCKET).remove([storagePath]);
+      }
     }
     throw new Error(error?.message ?? "Fehler beim Speichern in der Datenbank.");
   }
@@ -326,9 +443,61 @@ export async function deleteMaterialFromSupabase(
   if (!supabase) return;
 
   if (material.storagePath) {
-    await supabase.storage.from(STORAGE_BUCKET).remove([material.storagePath]);
+    if (material.storagePath.startsWith("gdrive:")) {
+      const fileId = material.storagePath.slice("gdrive:".length);
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        await fetch(`/api/storage/file/${encodeURIComponent(fileId)}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${session.access_token}` },
+        });
+      }
+    } else {
+      await supabase.storage.from(STORAGE_BUCKET).remove([material.storagePath]);
+    }
   }
   const { error } = await supabase.from("materials").delete().eq("id", material.id);
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export async function deleteCommentFromSupabase(commentId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+
+  const { error } = await supabase
+    .from("material_comments")
+    .delete()
+    .eq("id", commentId);
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export async function resolveReportInSupabase(reportId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+
+  const { error } = await supabase
+    .from("material_reports")
+    .update({ status: "resolved" })
+    .eq("id", reportId);
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export async function deleteReportInSupabase(reportId: string): Promise<void> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return;
+
+  const { error } = await supabase
+    .from("material_reports")
+    .delete()
+    .eq("id", reportId);
   if (error) {
     throw new Error(error.message);
   }
@@ -454,6 +623,48 @@ export async function updateProfileInSupabase(
     .update(updates)
     .eq("id", userId);
   if (error) {
+    if (error.message.toLowerCase().includes("unique") || error.code === "23505") {
+      throw new Error("Dieser Name / Benutzername ist bereits vergeben.");
+    }
     throw new Error(error.message);
   }
+}
+
+export async function checkSignupAvailabilityInSupabase(
+  email: string,
+  name: string
+): Promise<{ emailTaken: boolean; nameTaken: boolean }> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return { emailTaken: false, nameTaken: false };
+
+  const { data, error } = await supabase.rpc("check_signup_availability", {
+    check_email: email.trim(),
+    check_name: name.trim(),
+  });
+
+  if (error || !data) {
+    return { emailTaken: false, nameTaken: false };
+  }
+
+  const row = Array.isArray(data) ? data[0] : data;
+  return {
+    emailTaken: Boolean(row?.email_taken),
+    nameTaken: Boolean(row?.name_taken),
+  };
+}
+
+export async function checkUsernameAvailableInSupabase(
+  name: string,
+  excludeUserId: string
+): Promise<boolean> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return true;
+
+  const { data, error } = await supabase.rpc("check_username_available", {
+    check_name: name.trim(),
+    exclude_user_id: excludeUserId,
+  });
+
+  if (error || data === null || data === undefined) return true;
+  return Boolean(data);
 }

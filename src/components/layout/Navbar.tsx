@@ -17,6 +17,7 @@ import {
   X,
   Sparkles,
   LogOut,
+  Shield,
 } from "lucide-react";
 
 const NAV_LINKS = [
@@ -75,6 +76,20 @@ export function Navbar() {
               </Link>
             );
           })}
+          {user?.role === "admin" && (
+            <Link
+              href="/admin"
+              className={cn(
+                "flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-medium transition",
+                pathname.startsWith("/admin")
+                  ? "bg-rose-500/15 text-rose-500 dark:text-rose-400"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              <Shield className="h-4 w-4" />
+              Admin
+            </Link>
+          )}
         </nav>
 
         {/* Actions */}
@@ -100,6 +115,11 @@ export function Navbar() {
                 <span className="max-w-[96px] truncate font-medium text-[var(--text-primary)]">
                   {user.name.split(" ")[0]}
                 </span>
+                {user.role === "admin" && (
+                  <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-bold text-rose-600 dark:text-rose-400">
+                    Admin
+                  </span>
+                )}
                 <span className="inline-flex items-center gap-0.5 rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-400">
                   <Sparkles className="h-2.5 w-2.5" />
                   {gamification.xp} XP
@@ -167,6 +187,21 @@ export function Navbar() {
                 </Link>
               );
             })}
+            {user?.role === "admin" && (
+              <Link
+                href="/admin"
+                onClick={() => setMobileOpen(false)}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium",
+                  pathname.startsWith("/admin")
+                    ? "bg-rose-500/15 text-rose-500 dark:text-rose-400"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+                )}
+              >
+                <Shield className="h-4 w-4" />
+                Admin-Moderation
+              </Link>
+            )}
           </nav>
 
           <div className="mt-3 border-t border-[var(--border-subtle)] pt-3">
