@@ -61,7 +61,7 @@ export default function HomePage() {
 
           <h1 className="mx-auto max-w-3xl text-3xl font-extrabold tracking-tight text-[var(--text-primary)] sm:text-5xl sm:leading-[1.12]">
             Lernzettel teilen.{" "}
-            <span className="bg-gradient-to-r from-violet-600 via-purple-600 to-indigo-600 bg-clip-text text-transparent dark:from-violet-400 dark:via-purple-300 dark:to-indigo-400">
+            <span className="bg-gradient-to-r from-[var(--accent)] to-[var(--secondary)] bg-clip-text text-transparent">
               Gemeinsam besser lernen.
             </span>
           </h1>

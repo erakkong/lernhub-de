@@ -39,7 +39,7 @@ export function Navbar() {
           href="/"
           className="flex items-center gap-2.5 text-[var(--text-primary)] transition hover:opacity-90"
         >
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white shadow-md shadow-violet-600/25">
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-[var(--accent)] to-[var(--secondary)] text-[var(--accent-foreground)] shadow-md shadow-black/20">
             <BookOpenCheck className="h-5 w-5" />
           </span>
           <div className="flex flex-col leading-none">

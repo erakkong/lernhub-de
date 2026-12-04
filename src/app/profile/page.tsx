@@ -142,7 +142,7 @@ export default function ProfilePage() {
       <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-5 sm:p-7">
         <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-start">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
-            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-indigo-600 text-xl font-bold text-white shadow-lg shadow-violet-600/25">
+            <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[var(--accent)] to-[var(--secondary)] text-xl font-bold text-[var(--accent-foreground)] shadow-lg shadow-black/20">
               {user.initials}
             </div>
             <div>
@@ -292,7 +292,7 @@ export default function ProfilePage() {
           </div>
           <div className="h-2.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
             <div
-              className="h-full rounded-full bg-gradient-to-r from-violet-600 to-indigo-400 transition-all duration-500"
+              className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-[var(--secondary)] transition-all duration-500"
               style={{ width: `${gamification.levelProgressPercent}%` }}
             />
           </div>

@@ -13,6 +13,16 @@ import { computeUserGamification, ComputedGamification } from "@/lib/filters";
 import { deleteUploadedBlob, getUploadedBlob, saveUploadedBlob } from "@/lib/indexeddb";
 import { generateMaterialDownloadBlob } from "@/lib/file-generators";
 import {
+  applyThemeToDocument,
+  CustomThemeConfig,
+  DEFAULT_THEME_CONFIG,
+  isValidHexColor,
+  LEGACY_ACCENT_KEY,
+  LEGACY_THEME_KEY,
+  THEME_STORAGE_KEY,
+  ThemeMode,
+} from "@/lib/theme";
+import {
   Bundesland,
   Klassenstufe,
   MaterialComment,
@@ -41,14 +51,7 @@ const STORAGE_KEYS = {
   bookmarks: "lernhub_bookmarks_v2",
   reports: "lernhub_reports_v2",
   user: "lernhub_user_v2",
-  theme: "lernhub_theme_v1",
-  accent: "lernhub_accent_v1",
 };
-
-export type ThemeMode = "dark" | "light";
-export type AccentTheme = "violet" | "ocean" | "emerald" | "amber" | "rose";
-
-const VALID_ACCENTS: AccentTheme[] = ["violet", "ocean", "emerald", "amber", "rose"];
 
 export interface ToastMessage {
   id: string;
@@ -74,8 +77,7 @@ export interface AddMaterialInput {
 }
 
 interface PersistedState {
-  theme: ThemeMode;
-  accent: AccentTheme;
+  themeConfig: CustomThemeConfig;
   materials: StudyMaterial[];
   comments: MaterialComment[];
   upvotedIds: string[];
@@ -85,8 +87,7 @@ interface PersistedState {
 }
 
 const DEFAULT_PERSISTED_STATE: PersistedState = {
-  theme: "dark",
-  accent: "violet",
+  themeConfig: DEFAULT_THEME_CONFIG,
   materials: [],
   comments: [],
   upvotedIds: [],
@@ -98,23 +99,66 @@ const DEFAULT_PERSISTED_STATE: PersistedState = {
 let clientStateSnapshot: PersistedState | null = null;
 const storeListeners = new Set<() => void>();
 
+function loadThemeConfigFromStorage(): CustomThemeConfig {
+  try {
+    const savedConfig = localStorage.getItem(THEME_STORAGE_KEY);
+    if (savedConfig) {
+      const parsed = JSON.parse(savedConfig) as Partial<CustomThemeConfig>;
+      return {
+        mode: parsed.mode === "light" ? "light" : "dark",
+        primaryColor: isValidHexColor(parsed.primaryColor ?? "")
+          ? parsed.primaryColor!.toLowerCase()
+          : DEFAULT_THEME_CONFIG.primaryColor,
+        secondaryColor: isValidHexColor(parsed.secondaryColor ?? "")
+          ? parsed.secondaryColor!.toLowerCase()
+          : DEFAULT_THEME_CONFIG.secondaryColor,
+        backgroundColor:
+          parsed.backgroundColor && isValidHexColor(parsed.backgroundColor)
+            ? parsed.backgroundColor.toLowerCase()
+            : null,
+        cardColor:
+          parsed.cardColor && isValidHexColor(parsed.cardColor)
+            ? parsed.cardColor.toLowerCase()
+            : null,
+      };
+    }
+
+    // Migrate legacy theme/accent keys if present
+    const legacyMode = localStorage.getItem(LEGACY_THEME_KEY);
+    if (legacyMode === "light" || legacyMode === "dark") {
+      const legacyAccent = localStorage.getItem(LEGACY_ACCENT_KEY);
+      const accentMap: Record<string, { primary: string; secondary: string }> = {
+        ocean: { primary: "#0ea5e9", secondary: "#2563eb" },
+        emerald: { primary: "#10b981", secondary: "#0d9488" },
+        amber: { primary: "#f59e0b", secondary: "#ea580c" },
+        rose: { primary: "#f43f5e", secondary: "#db2777" },
+      };
+      const mapped = legacyAccent ? accentMap[legacyAccent] : undefined;
+      return {
+        mode: legacyMode,
+        primaryColor: mapped?.primary ?? DEFAULT_THEME_CONFIG.primaryColor,
+        secondaryColor: mapped?.secondary ?? DEFAULT_THEME_CONFIG.secondaryColor,
+        backgroundColor: null,
+        cardColor: null,
+      };
+    }
+  } catch {
+    // ignore storage parse failures
+  }
+  return DEFAULT_THEME_CONFIG;
+}
+
 function loadPersistedStateFromStorage(): PersistedState {
   if (typeof window === "undefined") {
     return DEFAULT_PERSISTED_STATE;
   }
 
   try {
-    // Clean up legacy v1 demo/seed keys so old demo data never lingers
     for (const key of LEGACY_KEYS) {
       localStorage.removeItem(key);
     }
 
-    const savedTheme = localStorage.getItem(STORAGE_KEYS.theme) as ThemeMode | null;
-    const theme: ThemeMode = savedTheme === "light" ? "light" : "dark";
-
-    const savedAccent = localStorage.getItem(STORAGE_KEYS.accent) as AccentTheme | null;
-    const accent: AccentTheme =
-      savedAccent && VALID_ACCENTS.includes(savedAccent) ? savedAccent : "violet";
+    const themeConfig = loadThemeConfigFromStorage();
 
     const savedMaterials = localStorage.getItem(STORAGE_KEYS.materials);
     const materials: StudyMaterial[] = savedMaterials
@@ -147,8 +191,7 @@ function loadPersistedStateFromStorage(): PersistedState {
       : null;
 
     return {
-      theme,
-      accent,
+      themeConfig,
       materials: Array.isArray(materials) ? materials : [],
       comments: Array.isArray(comments) ? comments : [],
       upvotedIds: Array.isArray(upvotedIds) ? upvotedIds : [],
@@ -186,8 +229,7 @@ function updateStore(updater: (prev: PersistedState) => PersistedState): Persist
   clientStateSnapshot = next;
 
   try {
-    localStorage.setItem(STORAGE_KEYS.theme, next.theme);
-    localStorage.setItem(STORAGE_KEYS.accent, next.accent);
+    localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(next.themeConfig));
     localStorage.setItem(STORAGE_KEYS.materials, JSON.stringify(next.materials));
     localStorage.setItem(STORAGE_KEYS.comments, JSON.stringify(next.comments));
     localStorage.setItem(STORAGE_KEYS.upvoted, JSON.stringify(next.upvotedIds));
@@ -211,10 +253,11 @@ const emptySubscribe = () => () => {};
 interface AppContextValue {
   isHydrated: boolean;
   theme: ThemeMode;
-  accent: AccentTheme;
+  themeConfig: CustomThemeConfig;
   toggleTheme: () => void;
   setThemeMode: (mode: ThemeMode) => void;
-  setAccent: (accent: AccentTheme) => void;
+  updateThemeConfig: (updates: Partial<CustomThemeConfig>) => void;
+  resetThemeConfig: () => void;
   materials: StudyMaterial[];
   comments: MaterialComment[];
   upvotedIds: string[];
@@ -282,9 +325,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", store.theme === "dark");
-    document.documentElement.setAttribute("data-accent", store.accent);
-  }, [store.theme, store.accent]);
+    applyThemeToDocument(store.themeConfig);
+  }, [store.themeConfig]);
 
   const showToast = useCallback((toast: Omit<ToastMessage, "id">) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -298,11 +340,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const setThemeMode = useCallback((mode: ThemeMode) => {
+  const updateThemeConfig = useCallback((updates: Partial<CustomThemeConfig>) => {
     const html = document.documentElement;
     html.classList.add("theme-switching");
-    updateStore((prev) => ({ ...prev, theme: mode }));
-    html.classList.toggle("dark", mode === "dark");
+    const nextState = updateStore((prev) => ({
+      ...prev,
+      themeConfig: { ...prev.themeConfig, ...updates },
+    }));
+    applyThemeToDocument(nextState.themeConfig);
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         html.classList.remove("theme-switching");
@@ -310,30 +355,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const setThemeMode = useCallback(
+    (mode: ThemeMode) => {
+      updateThemeConfig({ mode, backgroundColor: null, cardColor: null });
+    },
+    [updateThemeConfig]
+  );
+
   const toggleTheme = useCallback(() => {
-    const current = getClientSnapshot().theme;
-    setThemeMode(current === "dark" ? "light" : "dark");
+    const current = getClientSnapshot().themeConfig;
+    const isCurrentlyDark = current.backgroundColor
+      ? document.documentElement.classList.contains("dark")
+      : current.mode === "dark";
+    setThemeMode(isCurrentlyDark ? "light" : "dark");
   }, [setThemeMode]);
 
-  const setAccent = useCallback(
-    (accent: AccentTheme) => {
-      const html = document.documentElement;
-      html.classList.add("theme-switching");
-      updateStore((prev) => ({ ...prev, accent }));
-      html.setAttribute("data-accent", accent);
+  const resetThemeConfig = useCallback(() => {
+    const html = document.documentElement;
+    html.classList.add("theme-switching");
+    updateStore((prev) => ({
+      ...prev,
+      themeConfig: DEFAULT_THEME_CONFIG,
+    }));
+    applyThemeToDocument(DEFAULT_THEME_CONFIG);
+    requestAnimationFrame(() => {
       requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          html.classList.remove("theme-switching");
-        });
+        html.classList.remove("theme-switching");
       });
-      showToast({
-        title: "Theme gespeichert",
-        description: "Dein Farb-Theme wurde lokal im Browser gespeichert.",
-        variant: "success",
-      });
-    },
-    [showToast]
-  );
+    });
+    showToast({
+      title: "Theme zurückgesetzt",
+      description: "Standard-Farben wurden wiederhergestellt.",
+      variant: "info",
+    });
+  }, [showToast]);
 
   const loginWithEmail = useCallback(
     ({
@@ -678,11 +733,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value: AppContextValue = {
     isHydrated,
-    theme: store.theme,
-    accent: store.accent,
+    theme: store.themeConfig.mode,
+    themeConfig: store.themeConfig,
     toggleTheme,
     setThemeMode,
-    setAccent,
+    updateThemeConfig,
+    resetThemeConfig,
     materials: store.materials,
     comments: store.comments,
     upvotedIds: store.upvotedIds,

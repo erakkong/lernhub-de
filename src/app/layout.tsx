@@ -6,6 +6,7 @@ import { AppProvider } from "@/components/providers/AppProvider";
 import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
 import { AuthModal } from "@/components/auth/AuthModal";
+import { getThemeInitInlineScript } from "@/lib/theme";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -23,7 +24,7 @@ export const metadata: Metadata = {
     "Die kostenlose Plattform für Schülerinnen und Schüler aus ganz Deutschland: Lernzettel, Skripte, Mindmaps und Anki-Decks für alle Bundesländer, Schulformen und Fächer.",
 };
 
-const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("lernhub_theme_v1");var a=localStorage.getItem("lernhub_accent_v1");var h=document.documentElement;if(t==="light"){h.classList.remove("dark")}else{h.classList.add("dark")}if(a&&["violet","ocean","emerald","amber","rose"].indexOf(a)!==-1){h.setAttribute("data-accent",a)}}catch(e){}})();`;
+const THEME_INIT_SCRIPT = getThemeInitInlineScript();
 
 export default function RootLayout({
   children,
