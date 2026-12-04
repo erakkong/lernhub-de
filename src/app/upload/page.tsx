@@ -229,8 +229,12 @@ export default function UploadPage() {
       });
 
       router.push(`/material/${created.id}`);
-    } catch {
-      setFormError("Beim Speichern ist ein Fehler aufgetreten. Bitte versuche es erneut.");
+    } catch (err) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : "Beim Speichern ist ein Fehler aufgetreten. Bitte versuche es erneut."
+      );
       setIsSubmitting(false);
     }
   };

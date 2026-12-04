@@ -26,6 +26,7 @@ interface MaterialCardProps {
 function CardThumbnailPreview({ material }: { material: StudyMaterial }) {
   if (material.fileType === "png" || material.fileType === "jpg") {
     const svgSrc =
+      material.storageUrl ||
       material.imageDataUrl ||
       `data:image/svg+xml;utf8,${encodeURIComponent(
         getStudyPosterSvgMarkup(

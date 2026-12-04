@@ -12,6 +12,20 @@ import React, {
 import { computeUserGamification, ComputedGamification } from "@/lib/filters";
 import { deleteUploadedBlob, getUploadedBlob, saveUploadedBlob } from "@/lib/indexeddb";
 import { generateMaterialDownloadBlob } from "@/lib/file-generators";
+import { getSupabaseClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  computeInitials,
+  createCommentInSupabase,
+  createReportInSupabase,
+  deleteMaterialFromSupabase,
+  fetchSupabaseInitialData,
+  fetchUserAccountBundle,
+  incrementDownloadInSupabase,
+  toggleBookmarkInSupabase,
+  toggleUpvoteInSupabase,
+  updateProfileInSupabase,
+  uploadMaterialToSupabase,
+} from "@/lib/supabase-data";
 import {
   applyThemeToDocument,
   CustomThemeConfig,
@@ -76,6 +90,11 @@ export interface AddMaterialInput {
   textPreview?: string;
 }
 
+export interface AuthActionResult {
+  error?: string;
+  needsEmailConfirmation?: boolean;
+}
+
 interface PersistedState {
   themeConfig: CustomThemeConfig;
   materials: StudyMaterial[];
@@ -123,7 +142,6 @@ function loadThemeConfigFromStorage(): CustomThemeConfig {
       };
     }
 
-    // Migrate legacy theme/accent keys if present
     const legacyMode = localStorage.getItem(LEGACY_THEME_KEY);
     if (legacyMode === "light" || legacyMode === "dark") {
       const legacyAccent = localStorage.getItem(LEGACY_ACCENT_KEY);
@@ -159,6 +177,13 @@ function loadPersistedStateFromStorage(): PersistedState {
     }
 
     const themeConfig = loadThemeConfigFromStorage();
+
+    if (isSupabaseConfigured) {
+      return {
+        ...DEFAULT_PERSISTED_STATE,
+        themeConfig,
+      };
+    }
 
     const savedMaterials = localStorage.getItem(STORAGE_KEYS.materials);
     const materials: StudyMaterial[] = savedMaterials
@@ -230,15 +255,17 @@ function updateStore(updater: (prev: PersistedState) => PersistedState): Persist
 
   try {
     localStorage.setItem(THEME_STORAGE_KEY, JSON.stringify(next.themeConfig));
-    localStorage.setItem(STORAGE_KEYS.materials, JSON.stringify(next.materials));
-    localStorage.setItem(STORAGE_KEYS.comments, JSON.stringify(next.comments));
-    localStorage.setItem(STORAGE_KEYS.upvoted, JSON.stringify(next.upvotedIds));
-    localStorage.setItem(STORAGE_KEYS.bookmarks, JSON.stringify(next.bookmarkedIds));
-    localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(next.reports));
-    if (next.user) {
-      localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(next.user));
-    } else {
-      localStorage.removeItem(STORAGE_KEYS.user);
+    if (!isSupabaseConfigured) {
+      localStorage.setItem(STORAGE_KEYS.materials, JSON.stringify(next.materials));
+      localStorage.setItem(STORAGE_KEYS.comments, JSON.stringify(next.comments));
+      localStorage.setItem(STORAGE_KEYS.upvoted, JSON.stringify(next.upvotedIds));
+      localStorage.setItem(STORAGE_KEYS.bookmarks, JSON.stringify(next.bookmarkedIds));
+      localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(next.reports));
+      if (next.user) {
+        localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(next.user));
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.user);
+      }
     }
   } catch (err) {
     console.warn("LocalStorage konnte nicht aktualisiert werden:", err);
@@ -250,8 +277,29 @@ function updateStore(updater: (prev: PersistedState) => PersistedState): Persist
 
 const emptySubscribe = () => () => {};
 
+function translateSupabaseAuthError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes("invalid login credentials")) {
+    return "E-Mail oder Passwort ist falsch.";
+  }
+  if (lower.includes("email not confirmed")) {
+    return "Bitte bestätige zuerst deine E-Mail-Adresse über den Link in deinem Postfach.";
+  }
+  if (lower.includes("user already registered")) {
+    return "Für diese E-Mail existiert bereits ein Konto. Bitte melde dich an.";
+  }
+  if (lower.includes("password should be at least")) {
+    return "Das Passwort muss mindestens 6 Zeichen lang sein.";
+  }
+  if (lower.includes("rate limit")) {
+    return "Zu viele Versuche in kurzer Zeit. Bitte warte einen kurzen Moment.";
+  }
+  return message;
+}
+
 interface AppContextValue {
   isHydrated: boolean;
+  isBackendConnected: boolean;
   theme: ThemeMode;
   themeConfig: CustomThemeConfig;
   toggleTheme: () => void;
@@ -270,20 +318,21 @@ interface AppContextValue {
   closeAuthModal: () => void;
   loginWithEmail: (payload: {
     email: string;
+    password?: string;
     name?: string;
     bundesland?: Bundesland;
     schulform?: Schulform;
     klassenstufe?: Klassenstufe;
     isRegister?: boolean;
-  }) => void;
-  logout: () => void;
+  }) => Promise<AuthActionResult>;
+  logout: () => Promise<void>;
   updateProfile: (
     updates: Partial<
       Pick<UserProfile, "name" | "bundesland" | "schulform" | "klassenstufe" | "bio">
     >
-  ) => void;
-  toggleUpvote: (materialId: string) => void;
-  toggleBookmark: (materialId: string) => void;
+  ) => Promise<void>;
+  toggleUpvote: (materialId: string) => Promise<void>;
+  toggleBookmark: (materialId: string) => Promise<void>;
   downloadMaterial: (material: StudyMaterial) => Promise<void>;
   addMaterial: (input: AddMaterialInput) => Promise<StudyMaterial>;
   deleteMaterial: (materialId: string) => Promise<void>;
@@ -291,26 +340,19 @@ interface AppContextValue {
     materialId: string;
     content: string;
     type: MaterialComment["type"];
-  }) => void;
+  }) => Promise<void>;
   submitReport: (payload: {
     materialId: string;
     reason: ReportReason;
     details: string;
-  }) => void;
+  }) => Promise<void>;
   showToast: (toast: Omit<ToastMessage, "id">) => void;
 }
 
 const AppContext = createContext<AppContextValue | undefined>(undefined);
 
-function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length === 0) return "LH";
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-}
-
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const isHydrated = useSyncExternalStore(
+  const baseHydrated = useSyncExternalStore(
     emptySubscribe,
     () => true,
     () => false
@@ -321,12 +363,77 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     getServerSnapshot
   );
 
+  const [supabaseReady, setSupabaseReady] = useState(!isSupabaseConfigured);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+
+  const isHydrated = baseHydrated && supabaseReady;
 
   useEffect(() => {
     applyThemeToDocument(store.themeConfig);
   }, [store.themeConfig]);
+
+  // Load initial database + auth session from Supabase when configured
+  useEffect(() => {
+    const supabase = getSupabaseClient();
+    if (!isSupabaseConfigured || !supabase) {
+      return;
+    }
+
+    let active = true;
+
+    fetchSupabaseInitialData()
+      .then((data) => {
+        if (!active) return;
+        updateStore((prev) => ({
+          ...prev,
+          materials: data.materials,
+          comments: data.comments,
+          user: data.user,
+          upvotedIds: data.upvotedIds,
+          bookmarkedIds: data.bookmarkedIds,
+        }));
+      })
+      .catch((err) => {
+        console.warn("Supabase-Daten konnten nicht geladen werden:", err);
+      })
+      .finally(() => {
+        if (active) setSupabaseReady(true);
+      });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      if (!active) return;
+      if (!session?.user) {
+        updateStore((prev) => ({
+          ...prev,
+          user: null,
+          upvotedIds: [],
+          bookmarkedIds: [],
+        }));
+        return;
+      }
+
+      try {
+        const bundle = await fetchUserAccountBundle(session.user);
+        if (!active) return;
+        updateStore((prev) => ({
+          ...prev,
+          user: bundle.user,
+          upvotedIds: bundle.upvotedIds,
+          bookmarkedIds: bundle.bookmarkedIds,
+        }));
+      } catch (err) {
+        console.warn("Profil konnte nicht aktualisiert werden:", err);
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const showToast = useCallback((toast: Omit<ToastMessage, "id">) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -391,8 +498,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [showToast]);
 
   const loginWithEmail = useCallback(
-    ({
+    async ({
       email,
+      password = "",
       name,
       bundesland = "Nordrhein-Westfalen",
       schulform = "Gymnasium",
@@ -400,12 +508,101 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       isRegister = false,
     }: {
       email: string;
+      password?: string;
       name?: string;
       bundesland?: Bundesland;
       schulform?: Schulform;
       klassenstufe?: Klassenstufe;
       isRegister?: boolean;
-    }) => {
+    }): Promise<AuthActionResult> => {
+      const supabase = getSupabaseClient();
+
+      if (isSupabaseConfigured && supabase) {
+        if (isRegister) {
+          const cleanName =
+            name?.trim() ||
+            email
+              .split("@")[0]
+              .replace(/[._-]/g, " ")
+              .replace(/\b\w/g, (c) => c.toUpperCase());
+
+          const { data, error } = await supabase.auth.signUp({
+            email,
+            password,
+            options: {
+              emailRedirectTo:
+                typeof window !== "undefined"
+                  ? `${window.location.origin}/profile`
+                  : undefined,
+              data: {
+                name: cleanName,
+                bundesland,
+                schulform,
+                klassenstufe,
+              },
+            },
+          });
+
+          if (error) {
+            return { error: translateSupabaseAuthError(error.message) };
+          }
+
+          if (data.user && !data.session) {
+            showToast({
+              title: "Bestätigungs-E-Mail gesendet",
+              description: "Bitte klicke auf den Link in deinem Postfach.",
+              variant: "info",
+            });
+            return { needsEmailConfirmation: true };
+          }
+
+          if (data.user) {
+            const bundle = await fetchUserAccountBundle(data.user);
+            updateStore((prev) => ({
+              ...prev,
+              user: bundle.user,
+              upvotedIds: bundle.upvotedIds,
+              bookmarkedIds: bundle.bookmarkedIds,
+            }));
+          }
+
+          setIsAuthModalOpen(false);
+          showToast({
+            title: "Konto erstellt & angemeldet",
+            description: `Willkommen bei LernHub DE, ${cleanName}!`,
+            variant: "success",
+          });
+          return {};
+        } else {
+          const { data, error } = await supabase.auth.signInWithPassword({
+            email,
+            password,
+          });
+
+          if (error) {
+            return { error: translateSupabaseAuthError(error.message) };
+          }
+
+          if (data.user) {
+            const bundle = await fetchUserAccountBundle(data.user);
+            updateStore((prev) => ({
+              ...prev,
+              user: bundle.user,
+              upvotedIds: bundle.upvotedIds,
+              bookmarkedIds: bundle.bookmarkedIds,
+            }));
+            setIsAuthModalOpen(false);
+            showToast({
+              title: "Willkommen zurück!",
+              description: `Angemeldet als ${bundle.user.name}.`,
+              variant: "success",
+            });
+          }
+          return {};
+        }
+      }
+
+      // Local fallback mode when Supabase env vars are not configured
       const displayName =
         name?.trim() ||
         email
@@ -417,7 +614,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         id: `user-${email.toLowerCase().replace(/[^a-z0-9]/g, "-")}`,
         name: displayName,
         email,
-        initials: getInitials(displayName),
+        initials: computeInitials(displayName),
         bundesland,
         schulform,
         klassenstufe,
@@ -435,12 +632,22 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         description: `Angemeldet als ${nextUser.name}.`,
         variant: "success",
       });
+      return {};
     },
     [showToast]
   );
 
-  const logout = useCallback(() => {
-    updateStore((prev) => ({ ...prev, user: null }));
+  const logout = useCallback(async () => {
+    const supabase = getSupabaseClient();
+    if (isSupabaseConfigured && supabase) {
+      await supabase.auth.signOut();
+    }
+    updateStore((prev) => ({
+      ...prev,
+      user: null,
+      upvotedIds: isSupabaseConfigured ? [] : prev.upvotedIds,
+      bookmarkedIds: isSupabaseConfigured ? [] : prev.bookmarkedIds,
+    }));
     showToast({
       title: "Abgemeldet",
       description: "Du kannst dich jederzeit wieder anmelden.",
@@ -449,24 +656,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [showToast]);
 
   const updateProfile = useCallback(
-    (
+    async (
       updates: Partial<
         Pick<UserProfile, "name" | "bundesland" | "schulform" | "klassenstufe" | "bio">
       >
     ) => {
+      const current = getClientSnapshot().user;
+      if (!current) return;
+
+      const nextName = updates.name?.trim() || current.name;
+      const nextInitials = computeInitials(nextName);
+
+      if (isSupabaseConfigured) {
+        try {
+          await updateProfileInSupabase(current.id, {
+            ...updates,
+            name: nextName,
+            initials: nextInitials,
+          });
+        } catch (err) {
+          showToast({
+            title: "Fehler beim Speichern",
+            description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+            variant: "error",
+          });
+          return;
+        }
+      }
+
       updateStore((prev) => {
         if (!prev.user) return prev;
-        const nextName = updates.name?.trim() || prev.user.name;
         return {
           ...prev,
           user: {
             ...prev.user,
             ...updates,
             name: nextName,
-            initials: getInitials(nextName),
+            initials: nextInitials,
           },
         };
       });
+
       showToast({
         title: "Profil aktualisiert",
         description: "Deine Änderungen wurden gespeichert.",
@@ -477,8 +707,47 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const toggleUpvote = useCallback(
-    (materialId: string) => {
+    async (materialId: string) => {
       const current = getClientSnapshot();
+
+      if (isSupabaseConfigured) {
+        if (!current.user) {
+          showToast({
+            title: "Anmeldung erforderlich",
+            description: "Bitte melde dich an, um Lernzettel zu bewerten.",
+            variant: "info",
+          });
+          setIsAuthModalOpen(true);
+          return;
+        }
+        try {
+          const result = await toggleUpvoteInSupabase(materialId);
+          updateStore((prev) => ({
+            ...prev,
+            upvotedIds: result.upvoted
+              ? [...new Set([...prev.upvotedIds, materialId])]
+              : prev.upvotedIds.filter((id) => id !== materialId),
+            materials: prev.materials.map((m) =>
+              m.id === materialId ? { ...m, upvotes: result.newCount } : m
+            ),
+          }));
+          if (result.upvoted) {
+            showToast({
+              title: "Als hilfreich markiert",
+              description: "Dein Upvote unterstützt die Autorin / den Autor.",
+              variant: "success",
+            });
+          }
+        } catch (err) {
+          showToast({
+            title: "Upvote fehlgeschlagen",
+            description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+            variant: "error",
+          });
+        }
+        return;
+      }
+
       const alreadyUpvoted = current.upvotedIds.includes(materialId);
 
       updateStore((prev) => ({
@@ -505,9 +774,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const toggleBookmark = useCallback(
-    (materialId: string) => {
+    async (materialId: string) => {
       const current = getClientSnapshot();
       const exists = current.bookmarkedIds.includes(materialId);
+
+      if (isSupabaseConfigured) {
+        if (!current.user) {
+          showToast({
+            title: "Anmeldung erforderlich",
+            description: "Melde dich an, um Materialien in deiner Merkliste zu speichern.",
+            variant: "info",
+          });
+          setIsAuthModalOpen(true);
+          return;
+        }
+        try {
+          await toggleBookmarkInSupabase(current.user.id, materialId, exists);
+        } catch (err) {
+          showToast({
+            title: "Speichern fehlgeschlagen",
+            description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+            variant: "error",
+          });
+          return;
+        }
+      }
 
       updateStore((prev) => ({
         ...prev,
@@ -530,7 +821,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const downloadMaterial = useCallback(
     async (material: StudyMaterial) => {
       let blob: Blob | null = null;
-      if (material.hasUploadedBlob) {
+      if (material.storageUrl) {
+        const res = await fetch(material.storageUrl);
+        if (res.ok) {
+          blob = await res.blob();
+        }
+      }
+      if (!blob && material.hasUploadedBlob) {
         const stored = await getUploadedBlob(material.id);
         if (stored?.blob) {
           blob = stored.blob;
@@ -549,10 +846,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       document.body.removeChild(anchor);
       setTimeout(() => URL.revokeObjectURL(url), 1500);
 
+      let updatedDownloads = material.downloads + 1;
+      if (isSupabaseConfigured) {
+        const serverCount = await incrementDownloadInSupabase(material.id);
+        if (serverCount !== null) {
+          updatedDownloads = serverCount;
+        }
+      }
+
       updateStore((prev) => ({
         ...prev,
         materials: prev.materials.map((m) =>
-          m.id === material.id ? { ...m, downloads: m.downloads + 1 } : m
+          m.id === material.id ? { ...m, downloads: updatedDownloads } : m
         ),
       }));
 
@@ -570,6 +875,28 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const activeUser = getClientSnapshot().user;
       if (!activeUser) {
         throw new Error("Anmeldung erforderlich");
+      }
+
+      if (isSupabaseConfigured) {
+        const created = await uploadMaterialToSupabase({
+          material,
+          file,
+          textPreview,
+          user: activeUser,
+        });
+
+        updateStore((prev) => ({
+          ...prev,
+          materials: [created, ...prev.materials],
+        }));
+
+        showToast({
+          title: "Upload erfolgreich! +50 XP",
+          description: `„${created.title}“ ist jetzt für alle sichtbar.`,
+          variant: "success",
+        });
+
+        return created;
       }
 
       const id = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -622,7 +949,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const deleteMaterial = useCallback(
     async (materialId: string) => {
-      await deleteUploadedBlob(materialId);
+      const target = getClientSnapshot().materials.find((m) => m.id === materialId);
+      if (isSupabaseConfigured && target) {
+        await deleteMaterialFromSupabase(target);
+      } else {
+        await deleteUploadedBlob(materialId);
+      }
+
       updateStore((prev) => ({
         ...prev,
         materials: prev.materials.filter((m) => m.id !== materialId),
@@ -639,7 +972,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const addComment = useCallback(
-    ({
+    async ({
       materialId,
       content,
       type,
@@ -648,7 +981,45 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       content: string;
       type: MaterialComment["type"];
     }) => {
-      const activeUser = getClientSnapshot().user ?? {
+      const currentUser = getClientSnapshot().user;
+
+      if (isSupabaseConfigured) {
+        if (!currentUser) {
+          showToast({
+            title: "Anmeldung erforderlich",
+            description: "Melde dich an, um Kommentare oder Korrekturen zu schreiben.",
+            variant: "info",
+          });
+          setIsAuthModalOpen(true);
+          return;
+        }
+        try {
+          const created = await createCommentInSupabase({
+            materialId,
+            content,
+            type,
+            user: currentUser,
+          });
+          updateStore((prev) => ({
+            ...prev,
+            comments: [created, ...prev.comments],
+          }));
+          showToast({
+            title: "Kommentar veröffentlicht",
+            description: "Vielen Dank für deinen Beitrag zur Community!",
+            variant: "success",
+          });
+        } catch (err) {
+          showToast({
+            title: "Kommentar fehlgeschlagen",
+            description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+            variant: "error",
+          });
+        }
+        return;
+      }
+
+      const activeUser = currentUser ?? {
         id: "guest-student",
         name: "Gast-Schüler*in",
         initials: "GS",
@@ -680,7 +1051,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   );
 
   const submitReport = useCallback(
-    ({
+    async ({
       materialId,
       reason,
       details,
@@ -690,6 +1061,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       details: string;
     }) => {
       const activeUser = getClientSnapshot().user;
+
+      if (isSupabaseConfigured) {
+        try {
+          await createReportInSupabase({
+            materialId,
+            reason,
+            details,
+            reporterId: activeUser?.id,
+          });
+        } catch (err) {
+          showToast({
+            title: "Meldung fehlgeschlagen",
+            description: err instanceof Error ? err.message : "Bitte erneut versuchen.",
+            variant: "error",
+          });
+          return;
+        }
+      }
+
       const newReport: MaterialReport = {
         id: `rep-${Date.now()}`,
         materialId,
@@ -733,6 +1123,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value: AppContextValue = {
     isHydrated,
+    isBackendConnected: isSupabaseConfigured,
     theme: store.themeConfig.mode,
     themeConfig: store.themeConfig,
     toggleTheme,

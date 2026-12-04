@@ -106,6 +106,8 @@ export interface StudyMaterial {
   imageDataUrl?: string;
   ankiCards?: AnkiCardPreview[];
   hasUploadedBlob?: boolean;
+  storagePath?: string;
+  storageUrl?: string;
   pageCount?: number;
   verifiedOriginal: boolean;
 }

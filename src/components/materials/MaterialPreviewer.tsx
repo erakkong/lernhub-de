@@ -51,6 +51,41 @@ export function MaterialPreviewer({ material }: MaterialPreviewerProps) {
     let createdUrl: string | null = null;
 
     async function preparePreview() {
+      if (material.storageUrl) {
+        if (material.fileType === "png" || material.fileType === "jpg") {
+          if (active) setBlobUrl(material.storageUrl);
+          return;
+        }
+        if (material.fileType === "md" && !material.markdownContent) {
+          try {
+            const res = await fetch(material.storageUrl);
+            if (res.ok && active) {
+              const text = await res.text();
+              setUploadedMarkdown(text);
+            }
+          } catch {
+            // fallback
+          }
+          return;
+        }
+        if (material.fileType === "pdf") {
+          try {
+            const res = await fetch(material.storageUrl);
+            if (res.ok && active) {
+              const fetchedBlob = await res.blob();
+              createdUrl = URL.createObjectURL(
+                new Blob([fetchedBlob], { type: "application/pdf" })
+              );
+              setBlobUrl(createdUrl);
+              return;
+            }
+          } catch {
+            if (active) setBlobUrl(material.storageUrl);
+            return;
+          }
+        }
+      }
+
       if (material.hasUploadedBlob) {
         const stored = await getUploadedBlob(material.id);
         if (!active) return;

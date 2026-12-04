@@ -5,7 +5,7 @@ import { useApp } from "@/components/providers/AppProvider";
 import { Button } from "@/components/ui/button";
 import { BUNDESLAENDER, KLASSENSTUFEN, SCHULFORMEN } from "@/lib/constants";
 import { Bundesland, Klassenstufe, Schulform } from "@/types";
-import { Mail, Lock, User as UserIcon, X, LogIn } from "lucide-react";
+import { Mail, Lock, User as UserIcon, X, LogIn, CheckCircle2 } from "lucide-react";
 
 interface AuthPanelProps {
   onSuccess?: () => void;
@@ -22,10 +22,14 @@ export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
   const [schulform, setSchulform] = useState<Schulform>("Gymnasium");
   const [klassenstufe, setKlassenstufe] = useState<Klassenstufe>("12. Klasse (J1 / Q1)");
   const [error, setError] = useState("");
+  const [confirmationMessage, setConfirmationMessage] = useState("");
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setConfirmationMessage("");
+
     if (!email.trim() || !email.includes("@")) {
       setError("Bitte gib eine gültige E-Mail-Adresse ein.");
       return;
@@ -39,15 +43,34 @@ export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
       return;
     }
 
-    loginWithEmail({
-      email: email.trim(),
-      name: mode === "register" ? name.trim() : undefined,
-      bundesland,
-      schulform,
-      klassenstufe,
-      isRegister: mode === "register",
-    });
-    onSuccess?.();
+    setIsSubmitting(true);
+    try {
+      const result = await loginWithEmail({
+        email: email.trim(),
+        password,
+        name: mode === "register" ? name.trim() : undefined,
+        bundesland,
+        schulform,
+        klassenstufe,
+        isRegister: mode === "register",
+      });
+
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+
+      if (result.needsEmailConfirmation) {
+        setConfirmationMessage(
+          `Wir haben dir eine Bestätigungs-E-Mail an ${email.trim()} gesendet. Klicke auf den Link in deinem Postfach und melde dich danach an.`
+        );
+        return;
+      }
+
+      onSuccess?.();
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -59,6 +82,7 @@ export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
           onClick={() => {
             setMode("login");
             setError("");
+            setConfirmationMessage("");
           }}
           className={`rounded-lg py-2 text-sm font-medium transition cursor-pointer ${
             mode === "login"
@@ -73,6 +97,7 @@ export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
           onClick={() => {
             setMode("register");
             setError("");
+            setConfirmationMessage("");
           }}
           className={`rounded-lg py-2 text-sm font-medium transition cursor-pointer ${
             mode === "register"
@@ -194,9 +219,20 @@ export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
           </p>
         )}
 
-        <Button type="submit" className="w-full">
+        {confirmationMessage && (
+          <div className="flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-400">
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{confirmationMessage}</span>
+          </div>
+        )}
+
+        <Button type="submit" disabled={isSubmitting} className="w-full">
           <LogIn className="h-4 w-4" />
-          {mode === "login" ? "Anmelden" : "Kostenlos registrieren"}
+          {isSubmitting
+            ? "Wird verarbeitet…"
+            : mode === "login"
+              ? "Anmelden"
+              : "Kostenlos registrieren"}
         </Button>
       </form>
     </div>
@@ -233,7 +269,7 @@ export function AuthModal() {
             Bei LernHub DE anmelden
           </h2>
           <p className="mt-1 text-xs text-[var(--text-muted)]">
-            Sammle XP & Badges, speichere deine Merkliste und teile eigene Lernzettel.
+            Sammle XP &amp; Badges, speichere deine Merkliste und teile eigene Lernzettel.
           </p>
         </div>
 
