@@ -148,7 +148,7 @@ export default function HomePage() {
               <Download className="mb-1 h-4 w-4 text-emerald-400 sm:mb-0" />
               <div className="text-center sm:text-left">
                 <p className="text-sm font-bold text-[var(--text-primary)]">
-                  {formatNumberDE(totalDownloads)}+
+                  {totalDownloads > 0 ? `${formatNumberDE(totalDownloads)}+` : "0"}
                 </p>
                 <p className="text-[11px] text-[var(--text-muted)]">Downloads gesamt</p>
               </div>
@@ -246,6 +246,11 @@ export default function HomePage() {
         {/* Grid / Loading / Empty State */}
         {!isHydrated ? (
           <MaterialGridSkeleton count={6} />
+        ) : materials.length === 0 ? (
+          <EmptyState
+            title="Noch keine Lernzettel hochgeladen – lade den ersten hoch!"
+            description="Die Plattform startet komplett leer. Teile jetzt deine erste eigene Zusammenfassung, Klausurvorbereitung oder dein Anki-Deck."
+          />
         ) : filteredMaterials.length === 0 ? (
           <EmptyState onResetFilters={() => setFilters(DEFAULT_FILTERS)} />
         ) : (

@@ -7,13 +7,12 @@ import { useApp } from "@/components/providers/AppProvider";
 import { Button } from "@/components/ui/button";
 import { PLATFORM_NAME } from "@/lib/constants";
 import { cn } from "@/lib/utils";
+import { ThemeMenu } from "@/components/layout/ThemeMenu";
 import {
   BookOpenCheck,
   Compass,
   Upload,
   User,
-  Sun,
-  Moon,
   Menu,
   X,
   Sparkles,
@@ -29,7 +28,7 @@ const NAV_LINKS = [
 
 export function Navbar() {
   const pathname = usePathname();
-  const { theme, toggleTheme, user, gamification, openAuthModal, logout } = useApp();
+  const { user, gamification, openAuthModal, logout } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
@@ -80,19 +79,7 @@ export function Navbar() {
 
         {/* Actions */}
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            aria-label={theme === "dark" ? "Zum Light Mode wechseln" : "Zum Dark Mode wechseln"}
-            title={theme === "dark" ? "Light Mode aktivieren" : "Dark Mode aktivieren"}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-card)] text-[var(--text-secondary)] transition hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            {theme === "dark" ? (
-              <Sun className="h-4 w-4 text-amber-400" />
-            ) : (
-              <Moon className="h-4 w-4 text-violet-600" />
-            )}
-          </button>
+          <ThemeMenu />
 
           <Link href="/upload" className="hidden sm:inline-flex">
             <Button size="sm" className="gap-1.5">

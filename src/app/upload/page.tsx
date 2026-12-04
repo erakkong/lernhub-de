@@ -177,7 +177,7 @@ export default function UploadPage() {
     if (!user) {
       showToast({
         title: "Anmeldung erforderlich",
-        description: "Bitte melde dich kurz an (1-Klick-Demo oder E-Mail), um hochzuladen.",
+        description: "Bitte melde dich kurz an oder registriere dich, um hochzuladen.",
         variant: "info",
       });
       openAuthModal();
@@ -274,7 +274,7 @@ export default function UploadPage() {
               Fast geschafft – bitte kurz anmelden
             </p>
             <p className="text-xs text-[var(--text-secondary)]">
-              Melde dich per Demo-Account oder E-Mail an, damit deine Uploads deinem Profil &amp; XP-Konto zugeordnet werden.
+              Melde dich per E-Mail an oder registriere dich kostenlos, damit deine Uploads deinem Profil &amp; XP-Konto zugeordnet werden.
             </p>
           </div>
           <Button type="button" size="sm" onClick={openAuthModal}>

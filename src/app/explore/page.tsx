@@ -119,6 +119,11 @@ function ExploreInner({ initialFilters }: { initialFilters: MaterialFilters }) {
         <div className="lg:col-span-9">
           {!isHydrated ? (
             <MaterialGridSkeleton count={6} />
+          ) : materials.length === 0 ? (
+            <EmptyState
+              title="Noch keine Lernzettel hochgeladen – lade den ersten hoch!"
+              description="Aktuell sind noch keine Materialien im Katalog vorhanden. Teile jetzt den ersten Lernzettel."
+            />
           ) : filteredMaterials.length === 0 ? (
             <EmptyState onResetFilters={() => setFilters(DEFAULT_FILTERS)} />
           ) : (

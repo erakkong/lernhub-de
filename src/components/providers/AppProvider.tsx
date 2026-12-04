@@ -9,7 +9,6 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { DEMO_USER, INITIAL_COMMENTS, INITIAL_MATERIALS } from "@/data/mockMaterials";
 import { computeUserGamification, ComputedGamification } from "@/lib/filters";
 import { deleteUploadedBlob, getUploadedBlob, saveUploadedBlob } from "@/lib/indexeddb";
 import { generateMaterialDownloadBlob } from "@/lib/file-generators";
@@ -25,18 +24,31 @@ import {
 } from "@/types";
 import { CheckCircle2, Info, AlertCircle, X } from "lucide-react";
 
+const LEGACY_KEYS = [
+  "lernhub_materials_v1",
+  "lernhub_comments_v1",
+  "lernhub_upvoted_v1",
+  "lernhub_bookmarks_v1",
+  "lernhub_reports_v1",
+  "lernhub_user_v1",
+  "lernhub_auth_init_v1",
+];
+
 const STORAGE_KEYS = {
-  materials: "lernhub_materials_v1",
-  comments: "lernhub_comments_v1",
-  upvoted: "lernhub_upvoted_v1",
-  bookmarks: "lernhub_bookmarks_v1",
-  reports: "lernhub_reports_v1",
-  user: "lernhub_user_v1",
-  authInitialized: "lernhub_auth_init_v1",
+  materials: "lernhub_materials_v2",
+  comments: "lernhub_comments_v2",
+  upvoted: "lernhub_upvoted_v2",
+  bookmarks: "lernhub_bookmarks_v2",
+  reports: "lernhub_reports_v2",
+  user: "lernhub_user_v2",
   theme: "lernhub_theme_v1",
+  accent: "lernhub_accent_v1",
 };
 
 export type ThemeMode = "dark" | "light";
+export type AccentTheme = "violet" | "ocean" | "emerald" | "amber" | "rose";
+
+const VALID_ACCENTS: AccentTheme[] = ["violet", "ocean", "emerald", "amber", "rose"];
 
 export interface ToastMessage {
   id: string;
@@ -63,6 +75,7 @@ export interface AddMaterialInput {
 
 interface PersistedState {
   theme: ThemeMode;
+  accent: AccentTheme;
   materials: StudyMaterial[];
   comments: MaterialComment[];
   upvotedIds: string[];
@@ -73,12 +86,13 @@ interface PersistedState {
 
 const DEFAULT_PERSISTED_STATE: PersistedState = {
   theme: "dark",
-  materials: INITIAL_MATERIALS,
-  comments: INITIAL_COMMENTS,
+  accent: "violet",
+  materials: [],
+  comments: [],
   upvotedIds: [],
-  bookmarkedIds: ["mat-sandmann-deutsch-bw"],
+  bookmarkedIds: [],
   reports: [],
-  user: DEMO_USER,
+  user: null,
 };
 
 let clientStateSnapshot: PersistedState | null = null;
@@ -90,74 +104,56 @@ function loadPersistedStateFromStorage(): PersistedState {
   }
 
   try {
+    // Clean up legacy v1 demo/seed keys so old demo data never lingers
+    for (const key of LEGACY_KEYS) {
+      localStorage.removeItem(key);
+    }
+
     const savedTheme = localStorage.getItem(STORAGE_KEYS.theme) as ThemeMode | null;
     const theme: ThemeMode = savedTheme === "light" ? "light" : "dark";
 
-    let materials = INITIAL_MATERIALS;
-    const savedMaterials = localStorage.getItem(STORAGE_KEYS.materials);
-    if (savedMaterials) {
-      const parsed = JSON.parse(savedMaterials) as StudyMaterial[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        const seedById = new Map(INITIAL_MATERIALS.map((m) => [m.id, m]));
-        materials = parsed.map((item) => {
-          const seed = seedById.get(item.id);
-          if (seed) {
-            return {
-              ...item,
-              ankiCards: seed.ankiCards ?? item.ankiCards,
-              markdownContent: seed.markdownContent ?? item.markdownContent,
-              pdfSections: seed.pdfSections ?? item.pdfSections,
-            };
-          }
-          return item;
-        });
-      }
-    } else {
-      localStorage.setItem(STORAGE_KEYS.materials, JSON.stringify(INITIAL_MATERIALS));
-    }
+    const savedAccent = localStorage.getItem(STORAGE_KEYS.accent) as AccentTheme | null;
+    const accent: AccentTheme =
+      savedAccent && VALID_ACCENTS.includes(savedAccent) ? savedAccent : "violet";
 
-    let comments = INITIAL_COMMENTS;
+    const savedMaterials = localStorage.getItem(STORAGE_KEYS.materials);
+    const materials: StudyMaterial[] = savedMaterials
+      ? (JSON.parse(savedMaterials) as StudyMaterial[])
+      : [];
+
     const savedComments = localStorage.getItem(STORAGE_KEYS.comments);
-    if (savedComments) {
-      comments = JSON.parse(savedComments) as MaterialComment[];
-    } else {
-      localStorage.setItem(STORAGE_KEYS.comments, JSON.stringify(INITIAL_COMMENTS));
-    }
+    const comments: MaterialComment[] = savedComments
+      ? (JSON.parse(savedComments) as MaterialComment[])
+      : [];
 
     const savedUpvoted = localStorage.getItem(STORAGE_KEYS.upvoted);
-    const upvotedIds = savedUpvoted ? (JSON.parse(savedUpvoted) as string[]) : [];
+    const upvotedIds: string[] = savedUpvoted
+      ? (JSON.parse(savedUpvoted) as string[])
+      : [];
 
-    let bookmarkedIds = ["mat-sandmann-deutsch-bw"];
     const savedBookmarks = localStorage.getItem(STORAGE_KEYS.bookmarks);
-    if (savedBookmarks) {
-      bookmarkedIds = JSON.parse(savedBookmarks) as string[];
-    } else {
-      localStorage.setItem(
-        STORAGE_KEYS.bookmarks,
-        JSON.stringify(["mat-sandmann-deutsch-bw"])
-      );
-    }
+    const bookmarkedIds: string[] = savedBookmarks
+      ? (JSON.parse(savedBookmarks) as string[])
+      : [];
 
     const savedReports = localStorage.getItem(STORAGE_KEYS.reports);
-    const reports = savedReports ? (JSON.parse(savedReports) as MaterialReport[]) : [];
+    const reports: MaterialReport[] = savedReports
+      ? (JSON.parse(savedReports) as MaterialReport[])
+      : [];
 
-    let user: UserProfile | null = DEMO_USER;
-    const authInitialized = localStorage.getItem(STORAGE_KEYS.authInitialized);
-    if (authInitialized === "1") {
-      const savedUser = localStorage.getItem(STORAGE_KEYS.user);
-      user = savedUser ? (JSON.parse(savedUser) as UserProfile) : null;
-    } else {
-      localStorage.setItem(STORAGE_KEYS.authInitialized, "1");
-      localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(DEMO_USER));
-    }
+    const savedUser = localStorage.getItem(STORAGE_KEYS.user);
+    const user: UserProfile | null = savedUser
+      ? (JSON.parse(savedUser) as UserProfile)
+      : null;
 
     return {
       theme,
-      materials,
-      comments,
-      upvotedIds,
-      bookmarkedIds,
-      reports,
+      accent,
+      materials: Array.isArray(materials) ? materials : [],
+      comments: Array.isArray(comments) ? comments : [],
+      upvotedIds: Array.isArray(upvotedIds) ? upvotedIds : [],
+      bookmarkedIds: Array.isArray(bookmarkedIds) ? bookmarkedIds : [],
+      reports: Array.isArray(reports) ? reports : [],
       user,
     };
   } catch (err) {
@@ -191,12 +187,12 @@ function updateStore(updater: (prev: PersistedState) => PersistedState): Persist
 
   try {
     localStorage.setItem(STORAGE_KEYS.theme, next.theme);
+    localStorage.setItem(STORAGE_KEYS.accent, next.accent);
     localStorage.setItem(STORAGE_KEYS.materials, JSON.stringify(next.materials));
     localStorage.setItem(STORAGE_KEYS.comments, JSON.stringify(next.comments));
     localStorage.setItem(STORAGE_KEYS.upvoted, JSON.stringify(next.upvotedIds));
     localStorage.setItem(STORAGE_KEYS.bookmarks, JSON.stringify(next.bookmarkedIds));
     localStorage.setItem(STORAGE_KEYS.reports, JSON.stringify(next.reports));
-    localStorage.setItem(STORAGE_KEYS.authInitialized, "1");
     if (next.user) {
       localStorage.setItem(STORAGE_KEYS.user, JSON.stringify(next.user));
     } else {
@@ -215,7 +211,10 @@ const emptySubscribe = () => () => {};
 interface AppContextValue {
   isHydrated: boolean;
   theme: ThemeMode;
+  accent: AccentTheme;
   toggleTheme: () => void;
+  setThemeMode: (mode: ThemeMode) => void;
+  setAccent: (accent: AccentTheme) => void;
   materials: StudyMaterial[];
   comments: MaterialComment[];
   upvotedIds: string[];
@@ -234,7 +233,6 @@ interface AppContextValue {
     klassenstufe?: Klassenstufe;
     isRegister?: boolean;
   }) => void;
-  loginWithProvider: (provider: "discord" | "google" | "demo") => void;
   logout: () => void;
   updateProfile: (
     updates: Partial<
@@ -285,7 +283,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", store.theme === "dark");
-  }, [store.theme]);
+    document.documentElement.setAttribute("data-accent", store.accent);
+  }, [store.theme, store.accent]);
 
   const showToast = useCallback((toast: Omit<ToastMessage, "id">) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -299,20 +298,42 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const toggleTheme = useCallback(() => {
+  const setThemeMode = useCallback((mode: ThemeMode) => {
     const html = document.documentElement;
     html.classList.add("theme-switching");
-    const nextState = updateStore((prev) => ({
-      ...prev,
-      theme: prev.theme === "dark" ? "light" : "dark",
-    }));
-    html.classList.toggle("dark", nextState.theme === "dark");
+    updateStore((prev) => ({ ...prev, theme: mode }));
+    html.classList.toggle("dark", mode === "dark");
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
         html.classList.remove("theme-switching");
       });
     });
   }, []);
+
+  const toggleTheme = useCallback(() => {
+    const current = getClientSnapshot().theme;
+    setThemeMode(current === "dark" ? "light" : "dark");
+  }, [setThemeMode]);
+
+  const setAccent = useCallback(
+    (accent: AccentTheme) => {
+      const html = document.documentElement;
+      html.classList.add("theme-switching");
+      updateStore((prev) => ({ ...prev, accent }));
+      html.setAttribute("data-accent", accent);
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          html.classList.remove("theme-switching");
+        });
+      });
+      showToast({
+        title: "Theme gespeichert",
+        description: "Dein Farb-Theme wurde lokal im Browser gespeichert.",
+        variant: "success",
+      });
+    },
+    [showToast]
+  );
 
   const loginWithEmail = useCallback(
     ({
@@ -338,10 +359,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           .replace(/\b\w/g, (c) => c.toUpperCase());
 
       const nextUser: UserProfile = {
-        id:
-          email.toLowerCase() === DEMO_USER.email.toLowerCase()
-            ? DEMO_USER.id
-            : `user-${email.toLowerCase().replace(/[^a-z0-9]/g, "-")}`,
+        id: `user-${email.toLowerCase().replace(/[^a-z0-9]/g, "-")}`,
         name: displayName,
         email,
         initials: getInitials(displayName),
@@ -351,8 +369,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         authProvider: "email",
         joinedAt: new Date().toISOString(),
         bio: isRegister
-          ? "Neu bei LernHub DE • Bereit für gemeinsame Klausurvorbereitung."
-          : "Mitglied bei LernHub DE",
+          ? "Mitglied bei LernHub DE"
+          : "Angemeldet bei LernHub DE",
       };
 
       updateStore((prev) => ({ ...prev, user: nextUser }));
@@ -360,48 +378,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       showToast({
         title: isRegister ? "Konto erstellt & angemeldet" : "Willkommen zurück!",
         description: `Angemeldet als ${nextUser.name}.`,
-        variant: "success",
-      });
-    },
-    [showToast]
-  );
-
-  const loginWithProvider = useCallback(
-    (provider: "discord" | "google" | "demo") => {
-      const profile: UserProfile =
-        provider === "demo"
-          ? DEMO_USER
-          : provider === "discord"
-            ? {
-                id: "user-discord-leon",
-                name: "Leon_Abi27",
-                email: "leon.k@discord-lernhub.de",
-                initials: "LK",
-                bundesland: "Baden-Württemberg",
-                schulform: "Gymnasium",
-                klassenstufe: "13. Klasse (J2 / Q2)",
-                authProvider: "discord",
-                joinedAt: new Date().toISOString(),
-                bio: "Verbunden via Discord • Mathe LK & Informatik",
-              }
-            : {
-                id: "user-google-sophie",
-                name: "Sophie Wagner",
-                email: "sophie.wagner@gmail.com",
-                initials: "SW",
-                bundesland: "Berlin",
-                schulform: "Gesamtschule",
-                klassenstufe: "12. Klasse (J1 / Q1)",
-                authProvider: "google",
-                joinedAt: new Date().toISOString(),
-                bio: "Verbunden via Google • Geschichte, Bio & Englisch",
-              };
-
-      updateStore((prev) => ({ ...prev, user: profile }));
-      setIsAuthModalOpen(false);
-      showToast({
-        title: "Erfolgreich angemeldet",
-        description: `Hallo ${profile.name}!`,
         variant: "success",
       });
     },
@@ -536,8 +512,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const addMaterial = useCallback(
     async ({ material, file, textPreview }: AddMaterialInput): Promise<StudyMaterial> => {
+      const activeUser = getClientSnapshot().user;
+      if (!activeUser) {
+        throw new Error("Anmeldung erforderlich");
+      }
+
       const id = `mat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      const activeUser = getClientSnapshot().user ?? DEMO_USER;
 
       let hasUploadedBlob = false;
       if (file) {
@@ -699,7 +679,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const value: AppContextValue = {
     isHydrated,
     theme: store.theme,
+    accent: store.accent,
     toggleTheme,
+    setThemeMode,
+    setAccent,
     materials: store.materials,
     comments: store.comments,
     upvotedIds: store.upvotedIds,
@@ -711,7 +694,6 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     openAuthModal: () => setIsAuthModalOpen(true),
     closeAuthModal: () => setIsAuthModalOpen(false),
     loginWithEmail,
-    loginWithProvider,
     logout,
     updateProfile,
     toggleUpvote,

@@ -23,6 +23,8 @@ export const metadata: Metadata = {
     "Die kostenlose Plattform für Schülerinnen und Schüler aus ganz Deutschland: Lernzettel, Skripte, Mindmaps und Anki-Decks für alle Bundesländer, Schulformen und Fächer.",
 };
 
+const THEME_INIT_SCRIPT = `(function(){try{var t=localStorage.getItem("lernhub_theme_v1");var a=localStorage.getItem("lernhub_accent_v1");var h=document.documentElement;if(t==="light"){h.classList.remove("dark")}else{h.classList.add("dark")}if(a&&["violet","ocean","emerald","amber","rose"].indexOf(a)!==-1){h.setAttribute("data-accent",a)}}catch(e){}})();`;
+
 export default function RootLayout({
   children,
 }: Readonly<{
@@ -34,6 +36,9 @@ export default function RootLayout({
       suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} dark h-full antialiased`}
     >
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
+      </head>
       <body className="flex min-h-full flex-col bg-[var(--bg-base)] text-[var(--text-primary)]">
         <AppProvider>
           <Suspense

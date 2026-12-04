@@ -5,7 +5,7 @@ import { useApp } from "@/components/providers/AppProvider";
 import { Button } from "@/components/ui/button";
 import { BUNDESLAENDER, KLASSENSTUFEN, SCHULFORMEN } from "@/lib/constants";
 import { Bundesland, Klassenstufe, Schulform } from "@/types";
-import { Sparkles, Mail, Lock, User as UserIcon, X, LogIn } from "lucide-react";
+import { Mail, Lock, User as UserIcon, X, LogIn } from "lucide-react";
 
 interface AuthPanelProps {
   onSuccess?: () => void;
@@ -13,8 +13,8 @@ interface AuthPanelProps {
 }
 
 export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
-  const { loginWithEmail, loginWithProvider } = useApp();
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const { loginWithEmail } = useApp();
+  const [mode, setMode] = useState<"login" | "register">("register");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -82,65 +82,6 @@ export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
         >
           Registrieren
         </button>
-      </div>
-
-      {/* Quick OAuth & Demo Login */}
-      <div className="space-y-2.5">
-        <Button
-          type="button"
-          variant="secondary"
-          className="w-full justify-center border-violet-500/30 bg-violet-500/10 text-violet-700 hover:bg-violet-500/20 dark:text-violet-300"
-          onClick={() => {
-            loginWithProvider("demo");
-            onSuccess?.();
-          }}
-        >
-          <Sparkles className="h-4 w-4 text-violet-400" />
-          Schnell-Login als Demo (Maya Weber)
-        </Button>
-
-        <div className="grid grid-cols-2 gap-2.5">
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              loginWithProvider("google");
-              onSuccess?.();
-            }}
-          >
-            <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.1 3.2-7.27 7.2-7.27c3.09 0 4.9 1.97 4.9 1.97L19 4.72S16.56 2 12.1 2C6.42 2 2.03 6.8 2.03 12c0 5.05 4.13 10 10.22 10c5.35 0 9.25-3.67 9.25-9.09c0-1.15-.15-1.81-.15-1.81Z"
-              />
-            </svg>
-            Google
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              loginWithProvider("discord");
-              onSuccess?.();
-            }}
-          >
-            <svg className="h-4 w-4" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="currentColor"
-                d="M19.27 5.33C17.94 4.71 16.5 4.26 15 4a.09.09 0 0 0-.07.03c-.18.33-.39.76-.53 1.09a16.09 16.09 0 0 0-4.8 0c-.14-.34-.35-.76-.54-1.09c-.01-.02-.04-.03-.07-.03c-1.5.26-2.93.71-4.27 1.33c-.01 0-.02.01-.03.02c-2.72 4.07-3.47 8.03-3.1 11.95c0 .02.01.04.03.05c1.8 1.32 3.53 2.12 5.24 2.65c.03.01.06 0 .07-.02c.4-.55.76-1.13 1.07-1.74c.02-.04 0-.08-.04-.09c-.57-.22-1.11-.48-1.64-.78c-.04-.02-.04-.08-.01-.11c.11-.08.22-.17.33-.25c.02-.02.05-.02.07-.01c3.44 1.57 7.15 1.57 10.55 0c.02-.01.05-.01.07.01c.11.09.22.17.33.26c.04.03.04.09-.01.11c-.52.31-1.07.56-1.64.78c-.04.01-.05.06-.04.09c.32.61.68 1.19 1.07 1.74c.03.01.06.02.09.01c1.72-.53 3.45-1.33 5.25-2.65c.02-.01.03-.03.03-.05c.44-4.53-.73-8.46-3.1-11.95c-.01-.01-.02-.02-.04-.02ZM8.52 14.91c-1.03 0-1.89-.95-1.89-2.12s.84-2.12 1.89-2.12c1.06 0 1.9.96 1.89 2.12c0 1.17-.84 2.12-1.89 2.12Zm6.97 0c-1.03 0-1.89-.95-1.89-2.12s.84-2.12 1.89-2.12c1.06 0 1.9.96 1.89 2.12c0 1.17-.83 2.12-1.89 2.12Z"
-              />
-            </svg>
-            Discord
-          </Button>
-        </div>
-      </div>
-
-      <div className="my-5 flex items-center gap-3">
-        <div className="h-px flex-1 bg-[var(--border-subtle)]" />
-        <span className="text-xs uppercase tracking-wider text-[var(--text-muted)]">
-          oder per E-Mail
-        </span>
-        <div className="h-px flex-1 bg-[var(--border-subtle)]" />
       </div>
 
       <form onSubmit={handleSubmit} className="space-y-3.5">
@@ -255,7 +196,7 @@ export function AuthPanel({ onSuccess, compact = false }: AuthPanelProps) {
 
         <Button type="submit" className="w-full">
           <LogIn className="h-4 w-4" />
-          {mode === "login" ? "Mit E-Mail anmelden" : "Kostenlos registrieren"}
+          {mode === "login" ? "Anmelden" : "Kostenlos registrieren"}
         </Button>
       </form>
     </div>
@@ -278,7 +219,7 @@ export function AuthModal() {
         <button
           type="button"
           onClick={closeAuthModal}
-          className="absolute right-4 top-4 rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+          className="absolute right-4 top-4 rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)] cursor-pointer"
           aria-label="Dialog schließen"
         >
           <X className="h-4 w-4" />
